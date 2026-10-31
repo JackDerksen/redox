@@ -42,6 +42,7 @@ pub enum SyntaxLanguage {
     TypeScript,
     Tsx,
     Yaml,
+    Zig,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -816,6 +817,7 @@ pub fn language_for_name(name: &str) -> Option<SyntaxLanguage> {
         "typescript" | "ts" => Some(SyntaxLanguage::TypeScript),
         "tsx" | "typescriptreact" => Some(SyntaxLanguage::Tsx),
         "yaml" | "yml" => Some(SyntaxLanguage::Yaml),
+        "zig" => Some(SyntaxLanguage::Zig),
         _ => None,
     }
 }
@@ -920,7 +922,8 @@ pub(crate) fn comment_delimiters_for_path(
             | SyntaxLanguage::JavaScript
             | SyntaxLanguage::Rust
             | SyntaxLanguage::TypeScript
-            | SyntaxLanguage::Tsx,
+            | SyntaxLanguage::Tsx
+            | SyntaxLanguage::Zig,
         ) => Some(("//", "")),
         Some(SyntaxLanguage::Python | SyntaxLanguage::Toml | SyntaxLanguage::Yaml) => {
             Some(("#", ""))
@@ -2235,6 +2238,7 @@ mod tests {
             ("/tmp/app.tsx", SyntaxLanguage::Tsx),
             ("/tmp/config.yaml", SyntaxLanguage::Yaml),
             ("/tmp/config.yml", SyntaxLanguage::Yaml),
+            ("/tmp/main.ZIG", SyntaxLanguage::Zig),
         ];
 
         for (path, language) in cases {
@@ -2266,6 +2270,7 @@ mod tests {
             (SyntaxLanguage::Rust, "// comment\n", 10),
             (SyntaxLanguage::Go, "// comment\n", 10),
             (SyntaxLanguage::C, "// comment\n", 10),
+            (SyntaxLanguage::Zig, "// comment\n", 10),
             (SyntaxLanguage::Python, "# comment\n", 9),
         ] {
             let lines = highlighted_lines(language, source, 0, 1);
@@ -2320,6 +2325,42 @@ mod tests {
                 "{language:?} should produce at least one highlight span"
             );
         }
+    }
+
+    #[test]
+    fn zig_highlights_keywords_literals_and_identifiers() {
+        let source = "pub fn demo(value: u32) void {\n    const message = \"hello\";\n    const enabled = true;\n    const ratio = 1.5;\n    const letter = 'a';\n    demo(@as(u32, 42));\n}\n";
+        let tree = super::parse_tree(source, SyntaxLanguage::Zig).unwrap();
+        assert!(!tree.root_node().has_error());
+        let lines = highlighted_lines(SyntaxLanguage::Zig, source, 0, 7);
+        for (line, token, expected_role) in [
+            (0, "pub", SyntaxRole::Keyword),
+            (0, "fn", SyntaxRole::Keyword),
+            (0, "demo", SyntaxRole::Function),
+            (0, "value", SyntaxRole::VariableParameter),
+            (0, "u32", SyntaxRole::TypeBuiltin),
+            (1, "message", SyntaxRole::Property),
+            (1, "\"hello\"", SyntaxRole::String),
+            (2, "true", SyntaxRole::Boolean),
+            (3, "1.5", SyntaxRole::Float),
+            (4, "'a'", SyntaxRole::Character),
+            (5, "demo", SyntaxRole::Function),
+            (5, "@as", SyntaxRole::FunctionMacro),
+            (5, "42", SyntaxRole::Number),
+        ] {
+            let start = source.lines().nth(line).unwrap().find(token).unwrap();
+            assert_eq!(
+                super::best_span_for_range(&lines[line], start, start + token.len())
+                    .map(|span| span.role),
+                Some(expected_role),
+                "{token} on line {line}"
+            );
+        }
+        assert_eq!(super::language_for_name("zig"), Some(SyntaxLanguage::Zig));
+        assert_eq!(
+            super::comment_delimiters_for_path(Some(Path::new("main.zig"))),
+            Some(("//", ""))
+        );
     }
 
     #[test]
@@ -2659,6 +2700,11 @@ mod tests {
     #[test]
     fn new_brace_languages_use_tree_sitter_scope_nodes() {
         let cases = [
+            (
+                SyntaxLanguage::Zig,
+                "pub fn main() void {\n    return;\n}\n",
+                Pos::new(0, 19),
+            ),
             (
                 SyntaxLanguage::C,
                 "int main() {\n    return 0;\n}\n",

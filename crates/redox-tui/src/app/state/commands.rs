@@ -372,6 +372,7 @@ enum SaveFormatter {
     Gofmt,
     Ruff,
     ClangFormat,
+    ZigFmt,
 }
 
 #[derive(Debug, Default)]
@@ -1160,6 +1161,8 @@ impl EditorState {
                 let _ = self.record_active_undo_if_changed(before);
                 let _ = self.session.recompute_active_dirty();
                 self.mark_git_repo_statuses_stale();
+                // The file was saved, so diagnostics must still see it when formatting fails.
+                let _ = self.notify_active_lsp_did_save();
                 match self.persist_active_undo_history() {
                     Ok(()) => self.set_status(format!("written (format failed: {error})")),
                     Err(history_error) => self.set_status(format!(
@@ -1365,6 +1368,7 @@ fn formatter_for(language: SyntaxLanguage) -> Option<SaveFormatter> {
         SyntaxLanguage::Rust => Some(SaveFormatter::CargoFmt),
         SyntaxLanguage::Go => Some(SaveFormatter::Gofmt),
         SyntaxLanguage::Python => Some(SaveFormatter::Ruff),
+        SyntaxLanguage::Zig => Some(SaveFormatter::ZigFmt),
         SyntaxLanguage::C | SyntaxLanguage::Cpp => Some(SaveFormatter::ClangFormat),
         _ => None,
     }
@@ -1380,6 +1384,7 @@ fn formatter_available(formatter: SaveFormatter, path: &Path) -> bool {
         SaveFormatter::Gofmt => executable_on_path("gofmt"),
         SaveFormatter::Ruff => executable_on_path("ruff"),
         SaveFormatter::ClangFormat => executable_on_path("clang-format"),
+        SaveFormatter::ZigFmt => executable_on_path("zig"),
     }
 }
 
@@ -1402,6 +1407,13 @@ fn run_formatter(formatter: SaveFormatter, launch_dir: &Path, path: &Path) -> Re
                 .args(["-w"])
                 .arg(path),
             "gofmt",
+        ),
+        SaveFormatter::ZigFmt => run_command_status(
+            Command::new("zig")
+                .current_dir(launch_dir)
+                .arg("fmt")
+                .arg(path),
+            "zig fmt",
         ),
         SaveFormatter::ClangFormat => run_command_status(
             Command::new("clang-format")

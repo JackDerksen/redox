@@ -299,12 +299,22 @@ Pinboard controls:
 ## Language tools
 
 Built-in Tree-sitter syntax highlighting covers Rust, Markdown, C/C++, Go,
-Lua, Python, HTML, CSS, JavaScript/TypeScript, JSON, TOML, and YAML.
+Lua, Python, HTML, CSS, JavaScript/TypeScript, JSON, TOML, YAML, and Zig.
 
 Redox can start installed language servers for supported file types and display
 diagnostics inline, in the status bar, and in a diagnostics popup.
 
 Open the language tools marketplace with `:lsp list`.
+
+Zig support uses ZLS for language-server features, `zig ast-check` for linting,
+and `zig fmt` on save. Enable ZLS and the Zig linter in `:lsp list`; Zig must be
+on `PATH` for linting and formatting. The marketplace offers Homebrew installation;
+disabling the Zig linter leaves the shared Zig compiler installed. On other
+systems, install Zig and ZLS manually. Use compatible Zig and ZLS release series
+as described in the [ZLS installation guide](https://zigtools.org/zls/install/).
+`zig ast-check` catches syntax and basic compile errors without type checking;
+use [ZLS build-on-save](https://zigtools.org/zls/guides/build-on-save/) for project
+compilation diagnostics.
 
 Go linting requires golangci-lint v2.0.0 or newer because Redox uses the v2-only
 `--output.json.path stdout` and `--output.text.path stderr` flags. Check

@@ -432,7 +432,7 @@ Override the zen colours per theme:
 ## Saving
 
 After a write, Redox runs the language formatter when one is installed
-(`cargo fmt`, `gofmt`, `ruff`, or `clang-format`), then applies two whitespace
+(`cargo fmt`, `gofmt`, `ruff`, `clang-format`, or `zig fmt`), then applies two whitespace
 passes and saves again if anything changed.
 
 ```toml

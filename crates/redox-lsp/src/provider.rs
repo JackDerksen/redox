@@ -28,6 +28,7 @@ pub enum Language {
     TypeScript,
     Tsx,
     Yaml,
+    Zig,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -44,6 +45,7 @@ pub enum ProviderId {
     JsonLanguageServer,
     HtmlLanguageServer,
     CssLanguageServer,
+    Zls,
 }
 
 impl ProviderId {
@@ -62,6 +64,7 @@ impl ProviderId {
             Self::JsonLanguageServer => "vscode-json-language-server",
             Self::HtmlLanguageServer => "vscode-html-language-server",
             Self::CssLanguageServer => "vscode-css-language-server",
+            Self::Zls => "zls",
         }
     }
 }
@@ -142,6 +145,7 @@ impl ProviderSpec {
                 ProviderId::JsonLanguageServer => "json",
                 ProviderId::HtmlLanguageServer => "html",
                 ProviderId::CssLanguageServer => "css",
+                ProviderId::Zls => "zig",
                 ProviderId::Clangd | ProviderId::TypeScriptLanguageServer => return None,
             }),
             _ => None,
@@ -257,6 +261,7 @@ const RUST_LANGUAGES: &[Language] = &[Language::Rust];
 const TOML_LANGUAGES: &[Language] = &[Language::Toml];
 const YAML_LANGUAGES: &[Language] = &[Language::Yaml];
 const GO_LANGUAGES: &[Language] = &[Language::Go];
+const ZIG_LANGUAGES: &[Language] = &[Language::Zig];
 const C_CPP_LANGUAGES: &[Language] = &[Language::C, Language::Cpp];
 
 const BREW_RUST_ANALYZER: &[InstallPlan] = &[InstallPlan {
@@ -346,6 +351,16 @@ const BREW_CLANG_FORMAT: &[InstallPlan] = &[InstallPlan {
     method: InstallMethod::Brew,
     install_args: &["install", "clang-format"],
     uninstall: Uninstall::Command(&["uninstall", "clang-format"]),
+}];
+const BREW_ZLS: &[InstallPlan] = &[InstallPlan {
+    method: InstallMethod::Brew,
+    install_args: &["install", "zls"],
+    uninstall: Uninstall::Command(&["uninstall", "zls"]),
+}];
+const BREW_ZIG: &[InstallPlan] = &[InstallPlan {
+    method: InstallMethod::Brew,
+    install_args: &["install", "zig"],
+    uninstall: Uninstall::DisableOnly,
 }];
 const NO_AUTO_INSTALL: &[InstallPlan] = &[];
 
@@ -458,6 +473,15 @@ static PROVIDERS: &[ProviderSpec] = &[
         languages: CSS_LANGUAGES,
         install_plans: NPM_VSCODE_CSS,
     },
+    ProviderSpec {
+        id: ProviderId::Zls,
+        label: "ZLS",
+        language_label: "Zig",
+        executable: "zls",
+        args: &[],
+        languages: ZIG_LANGUAGES,
+        install_plans: BREW_ZLS,
+    },
 ];
 
 static LINTERS: &[LinterSpec] = &[
@@ -484,6 +508,12 @@ static LINTERS: &[LinterSpec] = &[
         label: "ruff",
         language_label: "Python",
         install_plans: BREW_RUFF,
+    },
+    LinterSpec {
+        kind: LintRunnerKind::ZigAstCheck,
+        label: "zig ast-check",
+        language_label: "Zig",
+        install_plans: BREW_ZIG,
     },
 ];
 

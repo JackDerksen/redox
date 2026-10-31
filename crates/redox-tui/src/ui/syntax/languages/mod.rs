@@ -19,6 +19,7 @@ mod rust;
 mod toml;
 mod typescript;
 mod yaml;
+mod zig;
 
 pub(crate) struct LanguageConfig {
     pub(crate) language: SyntaxLanguage,
@@ -48,6 +49,7 @@ const LANGUAGES: &[LanguageConfig] = &[
     typescript::TYPESCRIPT_LANGUAGE,
     typescript::TSX_LANGUAGE,
     yaml::YAML_LANGUAGE,
+    zig::ZIG_LANGUAGE,
 ];
 
 pub(crate) fn language_config_for(language: SyntaxLanguage) -> Option<&'static LanguageConfig> {

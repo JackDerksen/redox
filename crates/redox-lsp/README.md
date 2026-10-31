@@ -54,6 +54,10 @@ if let Some(ClientEvent::Message(message)) = client.try_recv() {
 ```
 
 `built_in_providers()` and `built_in_linters()` supply Redox's default tools.
+
+Zig uses ZLS and `zig ast-check`. AST checking reports syntax and basic compile
+errors for the saved file without type checking. Install compatible Zig and ZLS
+release series; see the [ZLS installation guide](https://zigtools.org/zls/install/).
 Callers can construct `ServerCommand` directly for tools outside that catalogue.
 
 The built-in Go linter requires golangci-lint v2.0.0 or newer. Its command uses

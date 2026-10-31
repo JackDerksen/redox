@@ -2,7 +2,7 @@ use std::fs;
 
 use redox_lsp::lint::{
     parse_clang_format_output, parse_clippy_output, parse_golangci_lint_text_output,
-    parse_ruff_output,
+    parse_ruff_output, parse_zig_output,
 };
 use redox_lsp::{
     CompletionCandidate, DiagnosticSeverity, InsertTextFormat, ProviderId, SymbolInfoBlock,
@@ -393,6 +393,44 @@ fn workspace_and_linter_parsers_resolve_file_uris() {
         redox_lsp::linter_spec(kind).unwrap().language_label,
         "C / C++"
     );
+}
+
+#[test]
+fn zig_tools_resolve_workspaces_and_parse_byte_columns() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
+    let source_directory = root.join("src");
+    fs::create_dir(&source_directory).unwrap();
+    fs::write(root.join("build.zig"), "").unwrap();
+    let path = source_directory.join("sample: file.zig");
+    fs::write(&path, "const text = \"😁\"; var unused = true;\n").unwrap();
+
+    let provider = redox_lsp::provider_spec("zls".parse().unwrap()).unwrap();
+    assert_eq!(
+        provider.language_id_for(redox_lsp::Language::Zig),
+        Some("zig")
+    );
+    assert_eq!(provider.language_id_for(redox_lsp::Language::Rust), None);
+    assert_eq!(
+        workspace_root_for(&path, &provider, &source_directory),
+        root
+    );
+    let kind = "zig".parse::<redox_lsp::LintRunnerKind>().unwrap();
+    assert_eq!(redox_lsp::linter_spec(kind).unwrap().language_label, "Zig");
+
+    let diagnostics = parse_zig_output(
+        b"src/sample: file.zig:1:26: error: unused local variable\nconst text = \"...\"; var unused = true;\n                         ^~~~~~\nsrc/sample: file.zig:1:1: note: declared here\nsrc/sample: file.zig:0:0: error: invalid location\ninvalid diagnostic\n",
+        root,
+    );
+    let diagnostics = &diagnostics[&file_uri(&path).unwrap()];
+    assert_eq!(diagnostics.len(), 2);
+    assert_eq!(diagnostics[0].message, "unused local variable");
+    assert_eq!(diagnostics[0].severity, DiagnosticSeverity::Error);
+    assert_eq!(diagnostics[0].start_line, 0);
+    assert_eq!(diagnostics[0].start_utf16, 23);
+    assert_eq!(diagnostics[0].end_utf16, 24);
+    assert_eq!(diagnostics[1].severity, DiagnosticSeverity::Information);
+    assert!(parse_zig_output(b"", root).is_empty());
 }
 
 #[test]

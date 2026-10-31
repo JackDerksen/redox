@@ -48,6 +48,11 @@ pub(crate) fn built_in_workspace_root_for(
     };
 
     match provider_id {
+        ProviderId::Zls => find_nearest_ancestor_with_any_marker(
+            start_dir,
+            &["build.zig", "build.zig.zon", "zls.json"],
+        )
+        .or_else(|| find_nearest_ancestor_with_any_marker(start_dir, &[".git"])),
         ProviderId::RustAnalyzer => {
             find_outermost_ancestor_with_any_marker(start_dir, &["Cargo.toml", "rust-project.json"])
                 .or_else(|| find_nearest_ancestor_with_any_marker(start_dir, &[".git"]))

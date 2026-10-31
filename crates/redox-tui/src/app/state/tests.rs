@@ -4709,6 +4709,66 @@ exit 1
 }
 
 #[test]
+fn command_write_formats_zig_and_lints_even_when_formatting_fails() {
+    with_isolated_launch_env("write_zig_format", |root| {
+        let bin_dir = root.join("bin");
+        fs::create_dir_all(&bin_dir).unwrap();
+        write_executable(
+            &bin_dir.join("zig"),
+            "#!/bin/sh\n[ \"$1\" = \"fmt\" ] && [ \"$#\" -eq 2 ] || exit 1\nprintf 'const value = 42;\\n' > \"$2\"\n",
+        );
+        let path = root.join("sample file.zig");
+        fs::write(&path, "const value=42;\n").unwrap();
+        let session = EditorSession::open_initial_file(&path).unwrap();
+        let mut state = EditorState::new(session);
+
+        with_path_prefix(&bin_dir, || run_command(&mut state, "w"));
+
+        assert_eq!(
+            state.session.active_buffer().to_string(),
+            "const value = 42;\n"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), "const value = 42;\n");
+        assert!(state.save_confirmation.is_some());
+
+        let installed_tools = crate::storage::installed_tools_path();
+        fs::create_dir_all(installed_tools.parent().unwrap()).unwrap();
+        fs::write(&installed_tools, r#"[{"kind":"linter","id":"zig"}]"#).unwrap();
+        fs::write(&path, "const value = ;\n").unwrap();
+        write_executable(
+            &bin_dir.join("zig"),
+            "#!/bin/sh\ncase \"$1\" in\nfmt) echo 'syntax error' >&2; exit 1;;\nast-check)\n[ \"$2\" = \"--color\" ] && [ \"$3\" = \"off\" ] || exit 2\nprintf '%s:1:15: error: expected expression\\n' \"$4\" >&2\nexit 1;;\nesac\nexit 2\n",
+        );
+        let session = EditorSession::open_initial_file(&path).unwrap();
+        let mut state = EditorState::new(session);
+        with_path_prefix(&bin_dir, || {
+            run_command(&mut state, "w");
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while state
+                .diagnostic_summary_for_buffer(state.session.active_id())
+                .errors
+                == 0
+                && Instant::now() < deadline
+            {
+                state.poll_lsp();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        assert_eq!(
+            state
+                .diagnostic_summary_for_buffer(state.session.active_id())
+                .errors,
+            1
+        );
+        assert_eq!(
+            state.session.active_buffer().to_string(),
+            "const value = ;\n"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), "const value = ;\n");
+    });
+}
+
+#[test]
 fn command_write_formatter_changes_keep_marks_between_them() {
     with_isolated_launch_env("write_format_marks", |root| {
         let bin_dir = root.join("bin");

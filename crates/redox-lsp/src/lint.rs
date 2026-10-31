@@ -17,6 +17,7 @@ pub enum LintRunnerKind {
     GolangciLint,
     Ruff,
     ClangFormat,
+    ZigAstCheck,
 }
 
 impl LintRunnerKind {
@@ -27,6 +28,7 @@ impl LintRunnerKind {
             Self::GolangciLint => "golangci-lint",
             Self::Ruff => "ruff",
             Self::ClangFormat => "clang-format",
+            Self::ZigAstCheck => "zig",
         }
     }
 
@@ -37,6 +39,7 @@ impl LintRunnerKind {
             Self::GolangciLint => "golangci-lint",
             Self::Ruff => "Ruff",
             Self::ClangFormat => "clang-format",
+            Self::ZigAstCheck => "zig ast-check",
         }
     }
 }
@@ -50,6 +53,7 @@ impl FromStr for LintRunnerKind {
             "golangci-lint" => Ok(Self::GolangciLint),
             "ruff" => Ok(Self::Ruff),
             "clang-format" => Ok(Self::ClangFormat),
+            "zig" | "zig ast-check" => Ok(Self::ZigAstCheck),
             _ => Err(()),
         }
     }
@@ -144,7 +148,7 @@ pub fn lint_runner_available(source: &LintSource, path: &Path) -> bool {
         LintRunnerKind::GolangciLint => {
             executable_on_path(source.kind.executable()) && path.starts_with(&source.root)
         }
-        LintRunnerKind::Ruff | LintRunnerKind::ClangFormat => {
+        LintRunnerKind::Ruff | LintRunnerKind::ClangFormat | LintRunnerKind::ZigAstCheck => {
             executable_on_path(source.kind.executable())
         }
     }
@@ -185,6 +189,11 @@ pub fn run_linter(source: &LintSource, path: &Path) -> LintRunResult {
             .arg(path)
             .current_dir(&source.root)
             .output(),
+        LintRunnerKind::ZigAstCheck => Command::new("zig")
+            .args(["ast-check", "--color", "off"])
+            .arg(path)
+            .current_dir(&source.root)
+            .output(),
     };
 
     match output {
@@ -202,6 +211,7 @@ pub fn run_linter(source: &LintSource, path: &Path) -> LintRunResult {
                 LintRunnerKind::ClangFormat => {
                     parse_clang_format_output(&output.stderr, &source.root)
                 }
+                LintRunnerKind::ZigAstCheck => parse_zig_output(&output.stderr, &source.root),
             };
             let parsed_any = diagnostics_by_uri.values().any(|items| !items.is_empty());
             let error = if output.status.success() || parsed_any {
@@ -388,19 +398,49 @@ pub fn parse_ruff_output(stdout: &[u8], root: &Path) -> HashMap<String, Vec<Diag
 /// Parses clang-format's dry-run diagnostics. Clang columns are UTF-8 byte offsets.
 #[must_use]
 pub fn parse_clang_format_output(stderr: &[u8], root: &Path) -> HashMap<String, Vec<Diagnostic>> {
+    let output = String::from_utf8_lossy(stderr);
+    parse_byte_column_diagnostics(
+        output.lines().filter_map(|line| {
+            let line = line.strip_suffix(" [-Wclang-format-violations]")?;
+            let (location, message) = [": error: ", ": warning: "]
+                .into_iter()
+                .filter_map(|separator| line.rsplit_once(separator))
+                .max_by_key(|(location, _)| location.len())?;
+            Some((location, message, DiagnosticSeverity::Warning))
+        }),
+        root,
+    )
+}
+
+/// Parses Zig's colour-free diagnostics. Zig columns are UTF-8 byte offsets.
+#[must_use]
+pub fn parse_zig_output(stderr: &[u8], root: &Path) -> HashMap<String, Vec<Diagnostic>> {
+    let output = String::from_utf8_lossy(stderr);
+    parse_byte_column_diagnostics(
+        output.lines().filter_map(|line| {
+            [
+                (": error: ", DiagnosticSeverity::Error),
+                (": warning: ", DiagnosticSeverity::Warning),
+                (": note: ", DiagnosticSeverity::Information),
+            ]
+            .into_iter()
+            .filter_map(|(separator, severity)| {
+                let (location, message) = line.split_once(separator)?;
+                Some((location, message, severity))
+            })
+            .min_by_key(|(location, _, _)| location.len())
+        }),
+        root,
+    )
+}
+
+fn parse_byte_column_diagnostics<'line>(
+    lines: impl Iterator<Item = (&'line str, &'line str, DiagnosticSeverity)>,
+    root: &Path,
+) -> HashMap<String, Vec<Diagnostic>> {
     let mut diagnostics_by_uri = HashMap::<String, Vec<Diagnostic>>::new();
     let mut line_cache = HashMap::<PathBuf, Option<Vec<String>>>::new();
-    for line in String::from_utf8_lossy(stderr).lines() {
-        let Some(line) = line.strip_suffix(" [-Wclang-format-violations]") else {
-            continue;
-        };
-        let Some((location, message)) = [": error: ", ": warning: "]
-            .into_iter()
-            .filter_map(|separator| line.rsplit_once(separator))
-            .max_by_key(|(location, _)| location.len())
-        else {
-            continue;
-        };
+    for (location, message, severity) in lines {
         // Split from the right to retain colons in filenames and drive letters.
         let mut location = location.rsplitn(3, ':');
         let column = location
@@ -433,7 +473,7 @@ pub fn parse_clang_format_output(stderr: &[u8], root: &Path) -> HashMap<String, 
         let end_utf16 =
             char_col_to_utf16(source_line, start_char + 1).max(start_utf16.saturating_add(1));
         diagnostics_by_uri.entry(uri).or_default().push(Diagnostic {
-            severity: DiagnosticSeverity::Warning,
+            severity,
             message: message.to_string(),
             start_line,
             end_line: start_line,

@@ -133,6 +133,7 @@ fn language_icon(language: SyntaxLanguage) -> &'static str {
         SyntaxLanguage::TypeScript => "",
         SyntaxLanguage::Tsx => "",
         SyntaxLanguage::Yaml => "",
+        SyntaxLanguage::Zig => "",
     }
 }
 

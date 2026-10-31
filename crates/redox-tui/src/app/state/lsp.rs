@@ -87,6 +87,7 @@ fn lsp_language(language: SyntaxLanguage) -> LspLanguage {
         SyntaxLanguage::TypeScript => LspLanguage::TypeScript,
         SyntaxLanguage::Tsx => LspLanguage::Tsx,
         SyntaxLanguage::Yaml => LspLanguage::Yaml,
+        SyntaxLanguage::Zig => LspLanguage::Zig,
     }
 }
 
@@ -2959,7 +2960,9 @@ impl EditorState {
                 let source = DiagnosticSource::Lint(result.source.clone());
                 if matches!(
                     result.source.kind,
-                    LintRunnerKind::Ruff | LintRunnerKind::ClangFormat
+                    LintRunnerKind::Ruff
+                        | LintRunnerKind::ClangFormat
+                        | LintRunnerKind::ZigAstCheck
                 ) {
                     self.remove_diagnostics_for_source_uri(&request.uri, &source);
                 } else {
@@ -2989,6 +2992,7 @@ impl EditorState {
             SyntaxLanguage::Rust => (LintRunnerKind::Clippy, ProviderId::RustAnalyzer),
             SyntaxLanguage::Go => (LintRunnerKind::GolangciLint, ProviderId::Gopls),
             SyntaxLanguage::Python => (LintRunnerKind::Ruff, ProviderId::Pyright),
+            SyntaxLanguage::Zig => (LintRunnerKind::ZigAstCheck, ProviderId::Zls),
             SyntaxLanguage::C | SyntaxLanguage::Cpp => {
                 (LintRunnerKind::ClangFormat, ProviderId::Clangd)
             }
@@ -3930,6 +3934,7 @@ fn syntax_language_label(language: SyntaxLanguage) -> &'static str {
         SyntaxLanguage::TypeScript => "TypeScript",
         SyntaxLanguage::Tsx => "TSX",
         SyntaxLanguage::Yaml => "YAML",
+        SyntaxLanguage::Zig => "Zig",
     }
 }
 
