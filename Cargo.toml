@@ -26,4 +26,4 @@ resolver = "2"
 anyhow = "1.0.104"
 
 [dependencies]
-redox-tui = { version = "0.10.0", path = "crates/redox-tui" }
+redox-tui = { version = "0.10.1", path = "crates/redox-tui" }
