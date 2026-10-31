@@ -889,14 +889,14 @@ dependencies = [
 
 [[package]]
 name = "redox-editor"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "redox-tui",
 ]
 
 [[package]]
 name = "redox-lsp"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -907,7 +907,7 @@ dependencies = [
 
 [[package]]
 name = "redox-tui"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "anyhow",
  "crossterm",
