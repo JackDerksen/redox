@@ -299,12 +299,23 @@ Pinboard controls:
 ## Language tools
 
 Built-in Tree-sitter syntax highlighting covers Rust, Markdown, C/C++, Go,
-Lua, Python, HTML, CSS, JavaScript/TypeScript, JSON, TOML, YAML, and Zig.
+Lua, Python, Swift, HTML, CSS, JavaScript/TypeScript, JSON, TOML, YAML, and Zig.
 
 Redox can start installed language servers for supported file types and display
 diagnostics inline, in the status bar, and in a diagnostics popup.
 
 Open the language tools marketplace with `:lsp list`.
+
+Swift support uses [SourceKit-LSP](https://github.com/swiftlang/sourcekit-lsp)
+for completions, navigation, and compiler diagnostics. Install the Swift toolchain
+and put `sourcekit-lsp` and `swift` on `PATH`, then enable SourceKit-LSP and
+`swift format` in `:lsp list`. Swift 6 or newer provides `swift format lint` for
+style diagnostics and `swift format format --in-place` for automatic formatting
+on save. Formatting also works without enabling the marketplace entry. Both
+commands use the project's `.swift-format` configuration when present.
+Redox detects Swift packages through `Package.swift`, and build-server workspaces
+through `buildServer.json` or `.bsp`. Xcode projects require a build-server setup;
+see the [SourceKit-LSP documentation](https://github.com/swiftlang/sourcekit-lsp/tree/main/Documentation).
 
 Zig support uses ZLS for language-server features, `zig ast-check` for linting,
 and `zig fmt` on save. Enable ZLS and the Zig linter in `:lsp list`; Zig must be

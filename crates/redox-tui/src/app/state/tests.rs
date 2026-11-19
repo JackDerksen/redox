@@ -4709,6 +4709,31 @@ exit 1
 }
 
 #[test]
+fn command_write_formats_swift_and_reloads_the_buffer() {
+    with_isolated_launch_env("write_swift_format", |root| {
+        let bin_dir = root.join("bin");
+        fs::create_dir_all(&bin_dir).unwrap();
+        write_executable(
+            &bin_dir.join("swift"),
+            "#!/bin/sh\n[ \"$1\" = \"format\" ] && [ \"$2\" = \"format\" ] && [ \"$3\" = \"--in-place\" ] && [ \"$4\" = \"--no-color-diagnostics\" ] && [ \"$#\" -eq 5 ] || exit 1\nprintf 'let value = 42\\n' > \"$5\"\n",
+        );
+        let path = root.join("sample file.swift");
+        fs::write(&path, "let value=42\n").unwrap();
+        let session = EditorSession::open_initial_file(&path).unwrap();
+        let mut state = EditorState::new(session);
+
+        with_path_prefix(&bin_dir, || run_command(&mut state, "w"));
+
+        assert_eq!(
+            state.session.active_buffer().to_string(),
+            "let value = 42\n"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), "let value = 42\n");
+        assert!(state.save_confirmation.is_some());
+    });
+}
+
+#[test]
 fn command_write_formats_zig_and_lints_even_when_formatting_fails() {
     with_isolated_launch_env("write_zig_format", |root| {
         let bin_dir = root.join("bin");

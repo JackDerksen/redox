@@ -55,6 +55,10 @@ if let Some(ClientEvent::Message(message)) = client.try_recv() {
 
 `built_in_providers()` and `built_in_linters()` supply Redox's default tools.
 
+Swift uses SourceKit-LSP for compiler diagnostics and Swift 6's `swift format lint`
+for style diagnostics. Both come from the Swift toolchain and must be on `PATH`.
+Swift workspaces are detected through `Package.swift`, `buildServer.json`, or `.bsp`.
+
 Zig uses ZLS and `zig ast-check`. AST checking reports syntax and basic compile
 errors for the saved file without type checking. Install compatible Zig and ZLS
 release series; see the [ZLS installation guide](https://zigtools.org/zls/install/).

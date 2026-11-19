@@ -24,6 +24,7 @@ pub enum Language {
     Markdown,
     Python,
     Rust,
+    Swift,
     Toml,
     TypeScript,
     Tsx,
@@ -46,6 +47,7 @@ pub enum ProviderId {
     HtmlLanguageServer,
     CssLanguageServer,
     Zls,
+    SourceKitLsp,
 }
 
 impl ProviderId {
@@ -65,6 +67,7 @@ impl ProviderId {
             Self::HtmlLanguageServer => "vscode-html-language-server",
             Self::CssLanguageServer => "vscode-css-language-server",
             Self::Zls => "zls",
+            Self::SourceKitLsp => "sourcekit-lsp",
         }
     }
 }
@@ -146,6 +149,7 @@ impl ProviderSpec {
                 ProviderId::HtmlLanguageServer => "html",
                 ProviderId::CssLanguageServer => "css",
                 ProviderId::Zls => "zig",
+                ProviderId::SourceKitLsp => "swift",
                 ProviderId::Clangd | ProviderId::TypeScriptLanguageServer => return None,
             }),
             _ => None,
@@ -258,6 +262,7 @@ const LUA_LANGUAGES: &[Language] = &[Language::Lua];
 const MARKDOWN_LANGUAGES: &[Language] = &[Language::Markdown];
 const PYTHON_LANGUAGES: &[Language] = &[Language::Python];
 const RUST_LANGUAGES: &[Language] = &[Language::Rust];
+const SWIFT_LANGUAGES: &[Language] = &[Language::Swift];
 const TOML_LANGUAGES: &[Language] = &[Language::Toml];
 const YAML_LANGUAGES: &[Language] = &[Language::Yaml];
 const GO_LANGUAGES: &[Language] = &[Language::Go];
@@ -482,6 +487,15 @@ static PROVIDERS: &[ProviderSpec] = &[
         languages: ZIG_LANGUAGES,
         install_plans: BREW_ZLS,
     },
+    ProviderSpec {
+        id: ProviderId::SourceKitLsp,
+        label: "SourceKit-LSP",
+        language_label: "Swift",
+        executable: "sourcekit-lsp",
+        args: &[],
+        languages: SWIFT_LANGUAGES,
+        install_plans: NO_AUTO_INSTALL,
+    },
 ];
 
 static LINTERS: &[LinterSpec] = &[
@@ -514,6 +528,12 @@ static LINTERS: &[LinterSpec] = &[
         label: "zig ast-check",
         language_label: "Zig",
         install_plans: BREW_ZIG,
+    },
+    LinterSpec {
+        kind: LintRunnerKind::SwiftFormat,
+        label: "swift format",
+        language_label: "Swift",
+        install_plans: NO_AUTO_INSTALL,
     },
 ];
 

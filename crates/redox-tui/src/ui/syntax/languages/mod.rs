@@ -16,6 +16,7 @@ mod lua;
 mod markdown;
 mod python;
 mod rust;
+mod swift;
 mod toml;
 mod typescript;
 mod yaml;
@@ -45,6 +46,7 @@ const LANGUAGES: &[LanguageConfig] = &[
     markdown::MARKDOWN_LANGUAGE,
     python::PYTHON_LANGUAGE,
     rust::RUST_LANGUAGE,
+    swift::SWIFT_LANGUAGE,
     toml::TOML_LANGUAGE,
     typescript::TYPESCRIPT_LANGUAGE,
     typescript::TSX_LANGUAGE,

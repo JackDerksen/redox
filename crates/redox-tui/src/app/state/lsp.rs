@@ -83,6 +83,7 @@ fn lsp_language(language: SyntaxLanguage) -> LspLanguage {
         SyntaxLanguage::Markdown => LspLanguage::Markdown,
         SyntaxLanguage::Python => LspLanguage::Python,
         SyntaxLanguage::Rust => LspLanguage::Rust,
+        SyntaxLanguage::Swift => LspLanguage::Swift,
         SyntaxLanguage::Toml => LspLanguage::Toml,
         SyntaxLanguage::TypeScript => LspLanguage::TypeScript,
         SyntaxLanguage::Tsx => LspLanguage::Tsx,
@@ -231,7 +232,7 @@ impl MarketplaceItemId {
     fn kind_label(self) -> &'static str {
         match self {
             Self::Provider(_) => "LSP",
-            Self::Linter(LintRunnerKind::ClangFormat) => "Formatter",
+            Self::Linter(LintRunnerKind::ClangFormat | LintRunnerKind::SwiftFormat) => "Formatter",
             Self::Linter(_) => "Linter",
         }
     }
@@ -240,6 +241,7 @@ impl MarketplaceItemId {
         match self {
             Self::Provider(provider_id) => provider_id.as_str(),
             Self::Linter(LintRunnerKind::Clippy) => "clippy",
+            Self::Linter(LintRunnerKind::SwiftFormat) => "swift format",
             Self::Linter(kind) => kind.executable(),
         }
     }
@@ -2963,6 +2965,7 @@ impl EditorState {
                     LintRunnerKind::Ruff
                         | LintRunnerKind::ClangFormat
                         | LintRunnerKind::ZigAstCheck
+                        | LintRunnerKind::SwiftFormat
                 ) {
                     self.remove_diagnostics_for_source_uri(&request.uri, &source);
                 } else {
@@ -2993,6 +2996,7 @@ impl EditorState {
             SyntaxLanguage::Go => (LintRunnerKind::GolangciLint, ProviderId::Gopls),
             SyntaxLanguage::Python => (LintRunnerKind::Ruff, ProviderId::Pyright),
             SyntaxLanguage::Zig => (LintRunnerKind::ZigAstCheck, ProviderId::Zls),
+            SyntaxLanguage::Swift => (LintRunnerKind::SwiftFormat, ProviderId::SourceKitLsp),
             SyntaxLanguage::C | SyntaxLanguage::Cpp => {
                 (LintRunnerKind::ClangFormat, ProviderId::Clangd)
             }
@@ -3930,6 +3934,7 @@ fn syntax_language_label(language: SyntaxLanguage) -> &'static str {
         SyntaxLanguage::Markdown => "Markdown",
         SyntaxLanguage::Python => "Python",
         SyntaxLanguage::Rust => "Rust",
+        SyntaxLanguage::Swift => "Swift",
         SyntaxLanguage::Toml => "TOML",
         SyntaxLanguage::TypeScript => "TypeScript",
         SyntaxLanguage::Tsx => "TSX",

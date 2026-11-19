@@ -1,8 +1,8 @@
 use std::fs;
 
 use redox_lsp::lint::{
-    parse_clang_format_output, parse_clippy_output, parse_golangci_lint_text_output,
-    parse_ruff_output, parse_zig_output,
+    parse_clang_format_output, parse_clippy_output, parse_compiler_output,
+    parse_golangci_lint_text_output, parse_ruff_output, parse_zig_output,
 };
 use redox_lsp::{
     CompletionCandidate, DiagnosticSeverity, InsertTextFormat, ProviderId, SymbolInfoBlock,
@@ -393,6 +393,48 @@ fn workspace_and_linter_parsers_resolve_file_uris() {
         redox_lsp::linter_spec(kind).unwrap().language_label,
         "C / C++"
     );
+}
+
+#[test]
+fn swift_tools_resolve_workspaces_and_parse_style_diagnostics() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
+    let source_directory = root.join("Sources").join("App");
+    fs::create_dir_all(&source_directory).unwrap();
+    let path = source_directory.join("sample: file.swift");
+    fs::write(&path, "let message=\"😁\"; let value=1\n").unwrap();
+    let provider = redox_lsp::provider_spec("sourcekit-lsp".parse().unwrap()).unwrap();
+    assert_eq!(
+        provider.language_id_for(redox_lsp::Language::Swift),
+        Some("swift")
+    );
+    assert_eq!(provider.language_id_for(redox_lsp::Language::Rust), None);
+    for marker in ["Package.swift", "buildServer.json", ".bsp"] {
+        fs::write(root.join(marker), "").unwrap();
+        assert_eq!(
+            workspace_root_for(&path, &provider, &source_directory),
+            root
+        );
+        fs::remove_file(root.join(marker)).unwrap();
+    }
+    assert_eq!(workspace_root_for(&path, &provider, root), source_directory);
+    let kind = "swift format".parse::<redox_lsp::LintRunnerKind>().unwrap();
+    assert_eq!(
+        redox_lsp::linter_spec(kind).unwrap().language_label,
+        "Swift"
+    );
+
+    let diagnostics = parse_compiler_output(
+        b"Sources/App/sample: file.swift:1:19: warning: [DoNotUseSemicolons] remove ';'\nSources/App/sample: file.swift:1:12: error: expected expression\ninvalid diagnostic\n",
+        root,
+    );
+    let diagnostics = &diagnostics[&file_uri(&path).unwrap()];
+    assert_eq!(diagnostics.len(), 2);
+    assert_eq!(diagnostics[0].severity, DiagnosticSeverity::Warning);
+    assert_eq!(diagnostics[0].message, "[DoNotUseSemicolons] remove ';'");
+    assert_eq!(diagnostics[0].start_utf16, 16);
+    assert_eq!(diagnostics[0].end_utf16, 17);
+    assert_eq!(diagnostics[1].severity, DiagnosticSeverity::Error);
 }
 
 #[test]

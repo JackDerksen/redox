@@ -373,6 +373,7 @@ enum SaveFormatter {
     Ruff,
     ClangFormat,
     ZigFmt,
+    SwiftFormat,
 }
 
 #[derive(Debug, Default)]
@@ -1369,6 +1370,7 @@ fn formatter_for(language: SyntaxLanguage) -> Option<SaveFormatter> {
         SyntaxLanguage::Go => Some(SaveFormatter::Gofmt),
         SyntaxLanguage::Python => Some(SaveFormatter::Ruff),
         SyntaxLanguage::Zig => Some(SaveFormatter::ZigFmt),
+        SyntaxLanguage::Swift => Some(SaveFormatter::SwiftFormat),
         SyntaxLanguage::C | SyntaxLanguage::Cpp => Some(SaveFormatter::ClangFormat),
         _ => None,
     }
@@ -1385,6 +1387,7 @@ fn formatter_available(formatter: SaveFormatter, path: &Path) -> bool {
         SaveFormatter::Ruff => executable_on_path("ruff"),
         SaveFormatter::ClangFormat => executable_on_path("clang-format"),
         SaveFormatter::ZigFmt => executable_on_path("zig"),
+        SaveFormatter::SwiftFormat => executable_on_path("swift"),
     }
 }
 
@@ -1421,6 +1424,13 @@ fn run_formatter(formatter: SaveFormatter, launch_dir: &Path, path: &Path) -> Re
                 .arg("-i")
                 .arg(path),
             "clang-format",
+        ),
+        SaveFormatter::SwiftFormat => run_command_status(
+            Command::new("swift")
+                .current_dir(launch_dir)
+                .args(["format", "format", "--in-place", "--no-color-diagnostics"])
+                .arg(path),
+            "swift format",
         ),
         SaveFormatter::Ruff => {
             run_command_status(

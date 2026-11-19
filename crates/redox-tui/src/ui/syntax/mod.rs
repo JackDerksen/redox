@@ -38,6 +38,7 @@ pub enum SyntaxLanguage {
     Markdown,
     Python,
     Rust,
+    Swift,
     Toml,
     TypeScript,
     Tsx,
@@ -813,6 +814,7 @@ pub fn language_for_name(name: &str) -> Option<SyntaxLanguage> {
         "markdown" | "md" => Some(SyntaxLanguage::Markdown),
         "python" | "py" => Some(SyntaxLanguage::Python),
         "rust" | "rs" => Some(SyntaxLanguage::Rust),
+        "swift" => Some(SyntaxLanguage::Swift),
         "toml" => Some(SyntaxLanguage::Toml),
         "typescript" | "ts" => Some(SyntaxLanguage::TypeScript),
         "tsx" | "typescriptreact" => Some(SyntaxLanguage::Tsx),
@@ -921,6 +923,7 @@ pub(crate) fn comment_delimiters_for_path(
             | SyntaxLanguage::Go
             | SyntaxLanguage::JavaScript
             | SyntaxLanguage::Rust
+            | SyntaxLanguage::Swift
             | SyntaxLanguage::TypeScript
             | SyntaxLanguage::Tsx
             | SyntaxLanguage::Zig,
@@ -2166,6 +2169,14 @@ mod tests {
                     "# changed\ndef hello():\n    return 'é'\n",
                 ],
             ),
+            (
+                SyntaxLanguage::Swift,
+                vec![
+                    "func greet() { print(\"hi\") }\n",
+                    "func greet() {\n print(\"雪\")\n}\n",
+                    "// changed\nfunc greet() {\n print(\"雪\")\n}\n",
+                ],
+            ),
             (SyntaxLanguage::Rust, vec!["fn switched_back() {}\n"]),
         ];
         for (language, edits) in cases {
@@ -2239,6 +2250,7 @@ mod tests {
             ("/tmp/config.yaml", SyntaxLanguage::Yaml),
             ("/tmp/config.yml", SyntaxLanguage::Yaml),
             ("/tmp/main.ZIG", SyntaxLanguage::Zig),
+            ("/tmp/main.SWIFT", SyntaxLanguage::Swift),
         ];
 
         for (path, language) in cases {
@@ -2271,6 +2283,7 @@ mod tests {
             (SyntaxLanguage::Go, "// comment\n", 10),
             (SyntaxLanguage::C, "// comment\n", 10),
             (SyntaxLanguage::Zig, "// comment\n", 10),
+            (SyntaxLanguage::Swift, "// comment\n", 10),
             (SyntaxLanguage::Python, "# comment\n", 9),
         ] {
             let lines = highlighted_lines(language, source, 0, 1);
@@ -2325,6 +2338,46 @@ mod tests {
                 "{language:?} should produce at least one highlight span"
             );
         }
+    }
+
+    #[test]
+    fn swift_highlights_keywords_literals_and_identifiers() {
+        let source = "import Foundation\n@MainActor public func greet(name: String) async -> String {\n    let enabled = true\n    let ratio = 1.5\n    print(name)\n    return \"hello\"\n}\n";
+        let tree = super::parse_tree(source, SyntaxLanguage::Swift).unwrap();
+        assert!(!tree.root_node().has_error());
+        let lines = highlighted_lines(SyntaxLanguage::Swift, source, 0, 7);
+        for (line, token, expected_role) in [
+            (0, "import", SyntaxRole::KeywordImport),
+            (1, "MainActor", SyntaxRole::Attribute),
+            (1, "public", SyntaxRole::Keyword),
+            (1, "func", SyntaxRole::Keyword),
+            (1, "greet", SyntaxRole::FunctionMethod),
+            (1, "name", SyntaxRole::VariableParameter),
+            (1, "String", SyntaxRole::Type),
+            (1, "async", SyntaxRole::Keyword),
+            (2, "enabled", SyntaxRole::Property),
+            (2, "true", SyntaxRole::Boolean),
+            (3, "1.5", SyntaxRole::Float),
+            (4, "print", SyntaxRole::Function),
+            (5, "return", SyntaxRole::Keyword),
+            (5, "hello", SyntaxRole::String),
+        ] {
+            let start = source.lines().nth(line).unwrap().find(token).unwrap();
+            assert_eq!(
+                super::best_span_for_range(&lines[line], start, start + token.len())
+                    .map(|span| span.role),
+                Some(expected_role),
+                "{token} on line {line}"
+            );
+        }
+        assert_eq!(
+            super::language_for_name("swift"),
+            Some(SyntaxLanguage::Swift)
+        );
+        assert_eq!(
+            super::comment_delimiters_for_path(Some(Path::new("main.swift"))),
+            Some(("//", ""))
+        );
     }
 
     #[test]
@@ -2700,6 +2753,11 @@ mod tests {
     #[test]
     fn new_brace_languages_use_tree_sitter_scope_nodes() {
         let cases = [
+            (
+                SyntaxLanguage::Swift,
+                "func greet() {\n    print(\"hi\")\n}\n",
+                Pos::new(0, 13),
+            ),
             (
                 SyntaxLanguage::Zig,
                 "pub fn main() void {\n    return;\n}\n",

@@ -18,6 +18,7 @@ pub enum LintRunnerKind {
     Ruff,
     ClangFormat,
     ZigAstCheck,
+    SwiftFormat,
 }
 
 impl LintRunnerKind {
@@ -29,6 +30,7 @@ impl LintRunnerKind {
             Self::Ruff => "ruff",
             Self::ClangFormat => "clang-format",
             Self::ZigAstCheck => "zig",
+            Self::SwiftFormat => "swift",
         }
     }
 
@@ -40,6 +42,7 @@ impl LintRunnerKind {
             Self::Ruff => "Ruff",
             Self::ClangFormat => "clang-format",
             Self::ZigAstCheck => "zig ast-check",
+            Self::SwiftFormat => "swift format",
         }
     }
 }
@@ -54,6 +57,7 @@ impl FromStr for LintRunnerKind {
             "ruff" => Ok(Self::Ruff),
             "clang-format" => Ok(Self::ClangFormat),
             "zig" | "zig ast-check" => Ok(Self::ZigAstCheck),
+            "swift" | "swift format" => Ok(Self::SwiftFormat),
             _ => Err(()),
         }
     }
@@ -148,9 +152,10 @@ pub fn lint_runner_available(source: &LintSource, path: &Path) -> bool {
         LintRunnerKind::GolangciLint => {
             executable_on_path(source.kind.executable()) && path.starts_with(&source.root)
         }
-        LintRunnerKind::Ruff | LintRunnerKind::ClangFormat | LintRunnerKind::ZigAstCheck => {
-            executable_on_path(source.kind.executable())
-        }
+        LintRunnerKind::Ruff
+        | LintRunnerKind::ClangFormat
+        | LintRunnerKind::ZigAstCheck
+        | LintRunnerKind::SwiftFormat => executable_on_path(source.kind.executable()),
     }
 }
 
@@ -194,6 +199,11 @@ pub fn run_linter(source: &LintSource, path: &Path) -> LintRunResult {
             .arg(path)
             .current_dir(&source.root)
             .output(),
+        LintRunnerKind::SwiftFormat => Command::new("swift")
+            .args(["format", "lint", "--no-color-diagnostics"])
+            .arg(path)
+            .current_dir(&source.root)
+            .output(),
     };
 
     match output {
@@ -212,6 +222,7 @@ pub fn run_linter(source: &LintSource, path: &Path) -> LintRunResult {
                     parse_clang_format_output(&output.stderr, &source.root)
                 }
                 LintRunnerKind::ZigAstCheck => parse_zig_output(&output.stderr, &source.root),
+                LintRunnerKind::SwiftFormat => parse_compiler_output(&output.stderr, &source.root),
             };
             let parsed_any = diagnostics_by_uri.values().any(|items| !items.is_empty());
             let error = if output.status.success() || parsed_any {
@@ -415,6 +426,12 @@ pub fn parse_clang_format_output(stderr: &[u8], root: &Path) -> HashMap<String, 
 /// Parses Zig's colour-free diagnostics. Zig columns are UTF-8 byte offsets.
 #[must_use]
 pub fn parse_zig_output(stderr: &[u8], root: &Path) -> HashMap<String, Vec<Diagnostic>> {
+    parse_compiler_output(stderr, root)
+}
+
+/// Parses colour-free compiler diagnostics with one-based UTF-8 byte columns.
+#[must_use]
+pub fn parse_compiler_output(stderr: &[u8], root: &Path) -> HashMap<String, Vec<Diagnostic>> {
     let output = String::from_utf8_lossy(stderr);
     parse_byte_column_diagnostics(
         output.lines().filter_map(|line| {

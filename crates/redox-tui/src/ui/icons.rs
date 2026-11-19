@@ -129,6 +129,7 @@ fn language_icon(language: SyntaxLanguage) -> &'static str {
         SyntaxLanguage::Markdown => "",
         SyntaxLanguage::Python => "",
         SyntaxLanguage::Rust => "",
+        SyntaxLanguage::Swift => "",
         SyntaxLanguage::Toml => "",
         SyntaxLanguage::TypeScript => "",
         SyntaxLanguage::Tsx => "",

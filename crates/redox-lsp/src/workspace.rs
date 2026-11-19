@@ -48,6 +48,11 @@ pub(crate) fn built_in_workspace_root_for(
     };
 
     match provider_id {
+        ProviderId::SourceKitLsp => find_nearest_ancestor_with_any_marker(
+            start_dir,
+            &["Package.swift", "buildServer.json", ".bsp"],
+        )
+        .or_else(|| find_nearest_ancestor_with_any_marker(start_dir, &[".git"])),
         ProviderId::Zls => find_nearest_ancestor_with_any_marker(
             start_dir,
             &["build.zig", "build.zig.zon", "zls.json"],
