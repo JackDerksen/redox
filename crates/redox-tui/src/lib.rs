@@ -69,15 +69,20 @@ pub fn run() -> anyhow::Result<()> {
         Duration::from_millis(config.which_key.delay_ms),
     );
     state.configure_command_completions(config.theme_names());
+    let sidebar_layout = config.explorer.style == config::ExplorerLayout::Sidebar;
     if let Some(dir_path) = launch_explorer_dir {
-        state.open_explorer_at_path(dir_path)?;
+        if sidebar_layout {
+            // The tree opens beside an empty buffer, ready to pick a file.
+            state.set_sidebar_root(dir_path);
+            state.open_sidebar(true);
+        } else {
+            state.open_explorer_at_path(dir_path)?;
+        }
     }
     if launch_empty {
         state.open_dashboard();
     }
-    if config.explorer.style == config::ExplorerLayout::Sidebar
-        && config.explorer.sidebar_open_on_start
-    {
+    if sidebar_layout && config.explorer.sidebar_open_on_start && !state.sidebar_is_visible() {
         state.open_sidebar(false);
     }
     if let Err(error) = logging_result {

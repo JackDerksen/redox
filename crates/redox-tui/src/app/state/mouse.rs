@@ -45,6 +45,8 @@ pub(crate) struct MouseState {
 #[derive(Debug, Default, Clone)]
 pub(crate) struct ChromeMouse {
     pub(crate) sidebar: Option<ChromeRect>,
+    /// Whether the sidebar's rect ends in its gap cell; git signs can take it.
+    pub(crate) sidebar_gap: bool,
     pub(crate) tabline: Option<(ChromeRect, Vec<crate::ui::widgets::tabline::TabHit>)>,
 }
 
@@ -197,16 +199,31 @@ impl EditorState {
                 if button != MouseButton::Left {
                     return false;
                 }
+                let docked_left = self.sidebar_position() == crate::config::SidebarPosition::Left;
+                // The edge and the gap cell beside it both grab the border.
+                let gap = u16::from(self.mouse.chrome.sidebar_gap);
                 let sidebar_border = self.mouse.chrome.sidebar.filter(|area| {
-                    area.width > 0
-                        && x == area.x + area.width - 1
+                    let edge = if docked_left {
+                        area.x + area.width - 1 - gap
+                    } else {
+                        area.x
+                    };
+                    area.width > 2
+                        && (edge..=edge + gap).contains(&x)
                         && y >= area.y
                         && y < area.y + area.height
                 });
                 let target = if self.terminal.separator_contains(x, y) {
                     Some(ResizeTarget::Terminal)
                 } else if let Some(area) = sidebar_border {
-                    Some(ResizeTarget::Sidebar(area.x))
+                    Some(ResizeTarget::Sidebar {
+                        outer: if docked_left {
+                            area.x
+                        } else {
+                            area.x + area.width
+                        },
+                        docked_left,
+                    })
                 } else if self.mouse_editor_is_visible()
                     && !self
                         .mouse
@@ -246,7 +263,7 @@ impl EditorState {
                 };
                 let (column, row) = match target {
                     ResizeTarget::Terminal => (x.saturating_sub(self.mouse.origin), y),
-                    ResizeTarget::Sidebar(_) => (x, y),
+                    ResizeTarget::Sidebar { .. } => (x, y),
                     ResizeTarget::Editor(_) => (
                         x.saturating_sub(self.mouse.origin),
                         y.saturating_sub(self.mouse.top),

@@ -8,9 +8,9 @@ use super::{BufferViewState, EditorMode, EditorState, GitFileStatusKind, StatusM
 use crate::ui::STATUS_BAR_HEIGHT_ROWS;
 
 /// Stop walking a deleted tree after this many entries; the count is then shown as "N+".
-const DELETE_TARGET_SCAN_LIMIT: usize = 10_000;
+pub(super) const DELETE_TARGET_SCAN_LIMIT: usize = 10_000;
 /// Confirmation lines listed before summarising the rest.
-const DELETE_TARGET_DISPLAY_LIMIT: usize = 40;
+pub(super) const DELETE_TARGET_DISPLAY_LIMIT: usize = 40;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ExplorerEntry {
@@ -89,37 +89,37 @@ struct ExplorerRenderCache {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct AppliedExplorerEntryChange {
-    name: String,
-    path: PathBuf,
-    is_dir: bool,
+pub(super) struct AppliedExplorerEntryChange {
+    pub(super) name: String,
+    pub(super) path: PathBuf,
+    pub(super) is_dir: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct AppliedExplorerRename {
-    old_name: String,
-    new_name: String,
-    old_path: PathBuf,
-    new_path: PathBuf,
-    is_dir: bool,
+pub(super) struct AppliedExplorerRename {
+    pub(super) old_name: String,
+    pub(super) new_name: String,
+    pub(super) old_path: PathBuf,
+    pub(super) new_path: PathBuf,
+    pub(super) is_dir: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct AppliedExplorerChanges {
-    renamed_entries: Vec<AppliedExplorerRename>,
-    deleted_entries: Vec<AppliedExplorerEntryChange>,
-    created_entries: Vec<AppliedExplorerEntryChange>,
+pub(super) struct AppliedExplorerChanges {
+    pub(super) renamed_entries: Vec<AppliedExplorerRename>,
+    pub(super) deleted_entries: Vec<AppliedExplorerEntryChange>,
+    pub(super) created_entries: Vec<AppliedExplorerEntryChange>,
 }
 
 impl AppliedExplorerChanges {
-    fn renamed_paths(&self) -> Vec<(PathBuf, PathBuf)> {
+    pub(super) fn renamed_paths(&self) -> Vec<(PathBuf, PathBuf)> {
         self.renamed_entries
             .iter()
             .map(|rename| (rename.old_path.clone(), rename.new_path.clone()))
             .collect()
     }
 
-    fn deleted_paths(&self) -> Vec<PathBuf> {
+    pub(super) fn deleted_paths(&self) -> Vec<PathBuf> {
         self.deleted_entries
             .iter()
             .map(|entry| entry.path.clone())
@@ -308,7 +308,10 @@ impl EditorState {
         if self.explorer_layout() == crate::config::ExplorerLayout::Sidebar
             && !self.explorer_is_active()
         {
-            if self.active_buffer_is_surface() && !self.about_is_active() {
+            if self.active_buffer_is_surface()
+                && !self.about_is_active()
+                && !self.sidebar_buffer_is_active()
+            {
                 let _ = self.close_active_surface_buffer_without_quit();
             }
             self.mode = EditorMode::Normal;
@@ -840,7 +843,7 @@ impl EditorState {
         let _ = self.session.activate(explorer_id);
     }
 
-    fn sync_pinned_files_after_explorer_write(
+    pub(super) fn sync_pinned_files_after_explorer_write(
         &mut self,
         changes: &AppliedExplorerChanges,
     ) -> Option<std::io::Error> {
@@ -1221,7 +1224,7 @@ fn plan_explorer_dir_changes(
 
 /// A completed filesystem step that can be reversed if a later step fails.
 #[derive(Debug)]
-enum ExplorerUndoStep {
+pub(super) enum ExplorerUndoStep {
     Moved { from: PathBuf, to: PathBuf },
     CreatedFile(PathBuf),
     CreatedDir(PathBuf),
@@ -1331,7 +1334,11 @@ fn apply_reversible_explorer_steps(
     Ok(staged_deletions)
 }
 
-fn move_entry(from: &Path, to: &Path, journal: &mut Vec<ExplorerUndoStep>) -> anyhow::Result<()> {
+pub(super) fn move_entry(
+    from: &Path,
+    to: &Path,
+    journal: &mut Vec<ExplorerUndoStep>,
+) -> anyhow::Result<()> {
     fs::rename(from, to)
         .map_err(|error| anyhow::anyhow!("could not move {}: {error}", from.display()))?;
     journal.push(ExplorerUndoStep::Moved {
@@ -1342,7 +1349,7 @@ fn move_entry(from: &Path, to: &Path, journal: &mut Vec<ExplorerUndoStep>) -> an
 }
 
 /// Create `dir` and any missing ancestors, journaling each directory actually created.
-fn create_dirs(dir: &Path, journal: &mut Vec<ExplorerUndoStep>) -> anyhow::Result<()> {
+pub(super) fn create_dirs(dir: &Path, journal: &mut Vec<ExplorerUndoStep>) -> anyhow::Result<()> {
     let missing: Vec<&Path> = dir
         .ancestors()
         .take_while(|ancestor| fs::symlink_metadata(ancestor).is_err())
@@ -1364,7 +1371,7 @@ fn unused_sibling_path(path: &Path, prefix: &str) -> anyhow::Result<PathBuf> {
 }
 
 /// Undo completed steps newest first. Return the paths that could not be restored.
-fn roll_back_explorer_steps(journal: Vec<ExplorerUndoStep>) -> Vec<String> {
+pub(super) fn roll_back_explorer_steps(journal: Vec<ExplorerUndoStep>) -> Vec<String> {
     let mut stranded = Vec::new();
     for step in journal.into_iter().rev() {
         match step {
@@ -1388,7 +1395,10 @@ fn roll_back_explorer_steps(journal: Vec<ExplorerUndoStep>) -> Vec<String> {
     stranded
 }
 
-fn normalize_explorer_entry_name(name: &str, line_number: usize) -> anyhow::Result<String> {
+pub(super) fn normalize_explorer_entry_name(
+    name: &str,
+    line_number: usize,
+) -> anyhow::Result<String> {
     if name.is_empty() {
         anyhow::bail!("line {line_number}: empty name");
     }
@@ -1586,11 +1596,11 @@ fn collect_directory_delete_targets(root_dir: &Path, dir_path: &Path, targets: &
     }
 }
 
-fn is_real_directory(path: &Path) -> bool {
+pub(super) fn is_real_directory(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir())
 }
 
-fn format_explorer_write_summary(changes: &AppliedExplorerChanges) -> String {
+pub(super) fn format_explorer_write_summary(changes: &AppliedExplorerChanges) -> String {
     let mut parts = Vec::new();
 
     push_explorer_entry_change_summary(
@@ -1776,7 +1786,7 @@ fn diff_explorer_entries(
 }
 
 /// Whether two paths name the same file, as a case-insensitive filesystem can make them.
-fn same_filesystem_entry(left: &Path, right: &Path) -> bool {
+pub(super) fn same_filesystem_entry(left: &Path, right: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;

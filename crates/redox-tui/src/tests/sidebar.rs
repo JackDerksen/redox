@@ -1,4 +1,4 @@
-//! The docked sidebar explorer.
+//! The docked sidebar explorer: an editable tree written with `:w`.
 
 use std::fs;
 use std::path::Path;
@@ -9,7 +9,7 @@ use redox_core::EditorSession;
 
 use super::TestWindow;
 use crate::app::{EditorState, FramePerfSample};
-use crate::config::{ExplorerConfig, ExplorerLayout, TablineConfig};
+use crate::config::{ExplorerConfig, ExplorerLayout, SidebarPosition, TablineConfig};
 use crate::event_loop::handle_editor_event;
 use crate::ui::UiStyle;
 use crate::view::draw_buffer_view;
@@ -26,12 +26,13 @@ fn project() -> tempfile::TempDir {
     directory
 }
 
-fn sidebar_state(root: &Path, file: &str) -> EditorState {
+fn sidebar_state(root: &Path, file: &str, position: SidebarPosition) -> EditorState {
     let root = fs::canonicalize(root).unwrap();
     let mut state = EditorState::new(EditorSession::open_initial_file(root.join(file)).unwrap());
     state.configure_explorer(ExplorerConfig {
         style: ExplorerLayout::Sidebar,
         sidebar_width: 24,
+        sidebar_position: position,
         ..ExplorerConfig::default()
     });
     state.tabline = TablineConfig {
@@ -39,6 +40,8 @@ fn sidebar_state(root: &Path, file: &str) -> EditorState {
         hide_single_buffer: false,
     };
     state.set_sidebar_root_for_test(root);
+    // As if dragged there, so the width doesn't fit the tree.
+    state.resize_sidebar(24);
     state
 }
 
@@ -64,11 +67,13 @@ fn cells(window: &TestWindow, row: u16, from: usize, to: usize) -> String {
         .collect()
 }
 
+/// Types `text`; `\n` is Enter and `\x1b` is Escape.
 fn keys(state: &mut EditorState, text: &str) {
     let mut clipboard = None;
     for character in text.chars() {
         let event = match character {
             '\n' => Event::Enter,
+            '\x1b' => Event::Escape,
             character => Event::Character(character),
         };
         handle_editor_event(state, &mut clipboard, event);
@@ -87,11 +92,42 @@ fn active_file_name(state: &EditorState) -> String {
         .into_owned()
 }
 
+fn names(state: &mut EditorState) -> Vec<String> {
+    state
+        .sidebar_rows_for_test()
+        .into_iter()
+        .map(|(_, name, _)| name)
+        .collect()
+}
+
+/// Moves the tree's cursor to the line named `name`.
+fn select(state: &mut EditorState, name: &str) {
+    let index = names(state)
+        .iter()
+        .position(|row| row == name)
+        .unwrap_or_else(|| panic!("{name} not in {:?}", names(state)));
+    keys(state, "gg");
+    if index > 0 {
+        keys(state, &format!("{index}j"));
+    }
+    assert_eq!(
+        state.sidebar_selected_name_for_test().as_deref(),
+        Some(name)
+    );
+}
+
+fn lock() -> std::sync::MutexGuard<'static, ()> {
+    crate::app::state::global_test_state_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 #[test]
-fn sidebar_and_tabline_frame_the_editor() {
-    let _lock = crate::app::state::global_test_state_lock().lock().unwrap();
+fn sidebar_sits_above_a_full_width_status_line() {
+    let _lock = lock();
     let directory = project();
-    let mut state = sidebar_state(directory.path(), "README.md");
+    let mut state = sidebar_state(directory.path(), "README.md", SidebarPosition::Left);
+    let unfocused = draw(&mut state, 80, 12);
     keys(&mut state, " e");
     assert!(state.sidebar_is_visible());
     assert!(state.sidebar_is_focused());
@@ -100,56 +136,73 @@ fn sidebar_and_tabline_frame_the_editor() {
     for row in 0..12 {
         println!("{}", window.row_text(row));
     }
-    // The tab bar starts after the sidebar; the sidebar border runs full height.
+    // The tab bar starts after the sidebar, whose edge stops above the status line.
     assert!(cells(&window, 0, 24, 80).contains("README.md"));
+    let surface = Some(UiStyle::default().sidebar.text.bg);
+    let editor_bg = Some(UiStyle::default().editor_text.bg);
     for row in 0..11 {
-        assert_eq!(cells(&window, row, 23, 24), "│", "row {row}");
+        assert_eq!(cells(&window, row, 22, 23), "▕", "row {row}");
+        assert_eq!(window.backgrounds[row as usize][22], surface, "row {row}");
+        assert_eq!(cells(&window, row, 23, 24), " ", "row {row}");
     }
+    // A gap in the editor's colour separates the edge from the line numbers.
+    assert_eq!(window.backgrounds[3][23], editor_bg);
+    assert_eq!(
+        window.backgrounds[0][23],
+        Some(UiStyle::default().tabline.fill.bg)
+    );
+    // The status line runs from the left edge, under the sidebar.
+    assert!(
+        cells(&window, 11, 0, 10).contains("NORMAL"),
+        "{}",
+        window.row_text(11)
+    );
+    assert_ne!(window.backgrounds[11][2], surface);
     // Directories first, then files, with the open file revealed.
     let tree: Vec<String> = (1..5).map(|row| cells(&window, row, 0, 23)).collect();
-    assert!(tree[0].contains("▸ docs"), "{tree:?}");
-    assert!(tree[1].contains("▸ src"), "{tree:?}");
+    assert!(tree[0].contains("▸ docs/"), "{tree:?}");
+    assert!(tree[1].contains("▸ src/"), "{tree:?}");
     assert!(tree[2].contains(".env"), "{tree:?}");
     assert!(tree[3].contains("README.md"), "{tree:?}");
-    // The editor sits below the tab bar and right of the sidebar.
+    // The editor keeps its colours while the tree has focus, and its cursor
+    // moves to the tree.
     assert!(cells(&window, 1, 24, 80).contains("# Project"));
+    let code_x = 24 + cells(&window, 1, 24, 80).find('#').unwrap();
+    assert_eq!(
+        window.foregrounds[1][code_x],
+        unfocused.foregrounds[1][code_x]
+    );
+    let cursor = window.cursor.expect("tree cursor");
+    assert!(cursor.x < 23 && cursor.visible, "{cursor:?}");
 }
 
 #[test]
-fn sidebar_keys_navigate_expand_and_open_files() {
-    let _lock = crate::app::state::global_test_state_lock().lock().unwrap();
+fn enter_and_dash_expand_collapse_and_open_files() {
+    let _lock = lock();
     let directory = project();
-    let mut state = sidebar_state(directory.path(), "README.md");
+    let mut state = sidebar_state(directory.path(), "README.md", SidebarPosition::Left);
     keys(&mut state, " e");
-    keys(&mut state, "gg");
-    assert_eq!(
-        state.sidebar_selected_name_for_test().as_deref(),
-        Some("docs")
-    );
-    keys(&mut state, "jl");
+    select(&mut state, "src");
+    keys(&mut state, "\n");
     assert_eq!(
         state.sidebar_rows_for_test()[1],
         (0, "src".to_string(), true)
     );
-    // `l` on an expanded directory steps into it; `h` returns to the parent.
-    keys(&mut state, "l");
+    // `l` and `h` are ordinary motions now.
+    keys(&mut state, "jl");
     assert_eq!(
         state.sidebar_selected_name_for_test().as_deref(),
         Some("app")
     );
-    keys(&mut state, "h");
+    // `-` returns to the parent directory and collapses it.
+    keys(&mut state, "-");
     assert_eq!(
         state.sidebar_selected_name_for_test().as_deref(),
         Some("src")
     );
-    keys(&mut state, "jj");
-    assert_eq!(
-        state.sidebar_selected_name_for_test().as_deref(),
-        Some("main.rs")
-    );
-    // Editing keys do nothing while the tree has focus.
-    keys(&mut state, "dd");
-    assert!(!state.session.active_meta().dirty);
+    assert!(!names(&mut state).contains(&"main.rs".to_string()));
+    keys(&mut state, "\n");
+    select(&mut state, "main.rs");
     keys(&mut state, "\n");
     assert_eq!(active_file_name(&state), "main.rs");
     assert!(
@@ -157,6 +210,11 @@ fn sidebar_keys_navigate_expand_and_open_files() {
         "opening a file focuses the editor"
     );
     assert_eq!(state.tab_entries().len(), 2);
+    // Buffer cycling never lands on the tree's buffer.
+    for _ in 0..3 {
+        keys(&mut state, ":bn\n");
+        assert!(state.session.active_meta().path.is_some());
+    }
 
     // `<leader>e` refocuses the sidebar, then closes it.
     keys(&mut state, " e");
@@ -166,30 +224,158 @@ fn sidebar_keys_navigate_expand_and_open_files() {
 }
 
 #[test]
-fn hidden_files_toggle_and_q_closes() {
-    let _lock = crate::app::state::global_test_state_lock().lock().unwrap();
+fn tree_edits_reshape_live_and_write_on_save() {
+    let _lock = lock();
     let directory = project();
-    let mut state = sidebar_state(directory.path(), "README.md");
+    let root = fs::canonicalize(directory.path()).unwrap();
+    let mut state = sidebar_state(directory.path(), "README.md", SidebarPosition::Left);
     keys(&mut state, " e");
-    let names = |state: &mut EditorState| -> Vec<String> {
+    select(&mut state, "src");
+    keys(&mut state, "\n");
+
+    // Rename: change the line's text.
+    select(&mut state, "README.md");
+    keys(&mut state, "ccNOTES.md\x1b");
+    // Create: `o` below an expanded directory starts a line inside it.
+    select(&mut state, "src");
+    keys(&mut state, "olib.rs\x1b");
+    let rows = state.sidebar_rows_for_test();
+    let lib = rows.iter().find(|(_, name, _)| name == "lib.rs").unwrap();
+    assert_eq!(lib.0, 1, "{rows:?}");
+    // Move: indenting `.env` under `src` nests it there before anything is written.
+    select(&mut state, ".env");
+    keys(&mut state, "dd");
+    select(&mut state, "main.rs");
+    keys(&mut state, "p>>");
+    let rows = state.sidebar_rows_for_test();
+    let env = rows.iter().find(|(_, name, _)| name == ".env").unwrap();
+    assert_eq!(env.0, 1, "{rows:?}");
+    assert!(root.join(".env").exists(), "nothing changes before :w");
+    let window = draw(&mut state, 80, 14);
+    assert!(
+        window.row_text(0).contains('●'),
+        "header marks unsaved edits"
+    );
+
+    // Quitting the sidebar keeps the edits until they are written or undone.
+    keys(&mut state, ":q\n");
+    assert!(state.sidebar_is_visible());
+    keys(&mut state, ":w\n");
+    assert!(root.join("NOTES.md").is_file());
+    assert!(!root.join("README.md").exists());
+    assert!(root.join("src/lib.rs").is_file());
+    assert_eq!(
+        fs::read_to_string(root.join("src/.env")).unwrap(),
+        "KEY=value\n"
+    );
+    // The open README follows its rename.
+    assert!(
         state
-            .sidebar_rows_for_test()
-            .into_iter()
-            .map(|(_, name, _)| name)
-            .collect()
-    };
+            .session
+            .summaries()
+            .iter()
+            .any(|summary| summary.display_name.ends_with("NOTES.md")),
+        "{:?}",
+        state.session.summaries()
+    );
+    // The tree is rebuilt from disk, sorted, with `src/` still open.
+    assert_eq!(
+        state.sidebar_text_for_test(),
+        "docs/\nsrc/\n  app/\n  .env\n  lib.rs\n  main.rs\nNOTES.md"
+    );
+    let window = draw(&mut state, 80, 14);
+    assert!(!window.row_text(0).contains('●'));
+}
+
+#[test]
+fn deleting_lines_asks_before_removing_files() {
+    let _lock = lock();
+    let directory = project();
+    let root = fs::canonicalize(directory.path()).unwrap();
+    let mut state = sidebar_state(directory.path(), "README.md", SidebarPosition::Left);
+    keys(&mut state, " e");
+    select(&mut state, "docs");
+    keys(&mut state, "dd");
+    keys(&mut state, ":w\n");
+    assert!(root.join("docs").is_dir(), "waits for confirmation");
+    keys(&mut state, "y");
+    assert!(!root.join("docs").exists());
+    assert!(!names(&mut state).contains(&"docs".to_string()));
+}
+
+#[test]
+fn hidden_files_toggle_and_escape_returns_to_the_editor() {
+    let _lock = lock();
+    let directory = project();
+    let mut state = sidebar_state(directory.path(), "README.md", SidebarPosition::Left);
+    keys(&mut state, " e");
     assert!(names(&mut state).contains(&".env".to_string()));
-    keys(&mut state, "H");
+    keys(&mut state, "g.");
     assert!(!names(&mut state).contains(&".env".to_string()));
-    keys(&mut state, "q");
+    keys(&mut state, "\x1b");
+    assert!(state.sidebar_is_visible());
+    assert!(!state.sidebar_is_focused());
+    assert_eq!(active_file_name(&state), "README.md");
+    keys(&mut state, " e");
+    keys(&mut state, ":q\n");
     assert!(!state.sidebar_is_visible());
+    assert_eq!(active_file_name(&state), "README.md");
+}
+
+#[test]
+fn right_sidebar_draws_over_the_code() {
+    let _lock = lock();
+    let directory = project();
+    let mut state = sidebar_state(directory.path(), "README.md", SidebarPosition::Right);
+    keys(&mut state, " e");
+    let window = draw(&mut state, 80, 12);
+    for row in 0..12 {
+        println!("{}", window.row_text(row));
+    }
+    // The editor keeps the full width; the sidebar covers its right side.
+    assert!(cells(&window, 1, 0, 56).contains("# Project"));
+    for row in 0..11 {
+        assert_eq!(cells(&window, row, 57, 58), "▏", "row {row}");
+    }
+    assert!(
+        cells(&window, 0, 58, 80).trim_start().starts_with('~')
+            || cells(&window, 0, 58, 80).contains(
+                fs::canonicalize(directory.path())
+                    .unwrap()
+                    .file_name()
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+            )
+    );
+    assert!(cells(&window, 0, 0, 56).contains("README.md"));
+    assert!(cells(&window, 2, 56, 80).contains("src/"));
+    assert!(cells(&window, 11, 0, 10).contains("NORMAL"));
+
+    // Moving toward the editor unfocuses; toward the sidebar focuses again.
+    state.focus_split(crate::app::state::SplitDirection::Left);
+    assert!(!state.sidebar_is_focused());
+    state.focus_split(crate::app::state::SplitDirection::Right);
+    assert!(state.sidebar_is_focused());
+    keys(&mut state, "\x1b");
+
+    // Popups stay above the tree.
+    keys(&mut state, ":");
+    let window = draw(&mut state, 80, 12);
+    let popup_rows: Vec<String> = (0..11).map(|row| window.row_text(row)).collect();
+    assert!(
+        popup_rows
+            .iter()
+            .any(|row| row.contains('│') || row.contains('╭')),
+        "{popup_rows:#?}"
+    );
 }
 
 #[test]
 fn mouse_opens_tree_files_switches_tabs_and_keeps_editor_clicks_aligned() {
-    let _lock = crate::app::state::global_test_state_lock().lock().unwrap();
+    let _lock = lock();
     let directory = project();
-    let mut state = sidebar_state(directory.path(), "README.md");
+    let mut state = sidebar_state(directory.path(), "README.md", SidebarPosition::Left);
     let mut clipboard = None;
     state.configure_mouse(true, false, false, 3, 3);
     keys(&mut state, " e");
@@ -226,4 +412,179 @@ fn mouse_opens_tree_files_switches_tabs_and_keeps_editor_clicks_aligned() {
     draw(&mut state, 80, 12);
     handle_editor_event(&mut state, &mut clipboard, click(40, 2));
     assert_eq!(state.active_cursor_pos().line, 1);
+}
+
+#[test]
+fn visual_selection_covers_whole_rows_and_icons() {
+    let _lock = lock();
+    let directory = project();
+    let mut state = sidebar_state(directory.path(), "README.md", SidebarPosition::Left);
+    keys(&mut state, " e");
+    let selection = Some(UiStyle::default().theme.selection_bg);
+    select(&mut state, "src");
+    keys(&mut state, "Vj");
+    let window = draw(&mut state, 80, 12);
+    // Rows 2 and 3 (`src/` and `.env`) are selected edge to edge, icons included.
+    for row in [2, 3] {
+        for x in 0..22 {
+            assert_eq!(window.backgrounds[row][x], selection, "row {row} x {x}");
+        }
+    }
+    assert_ne!(window.backgrounds[4][5], selection);
+
+    // A characterwise selection from a name's first letter takes its icon too.
+    keys(&mut state, "\x1b");
+    select(&mut state, "docs");
+    keys(&mut state, "0vl");
+    let window = draw(&mut state, 80, 12);
+    let row: usize = 1;
+    let icon = cells(&window, row as u16, 0, 22)
+        .chars()
+        .position(|character| character == '▸')
+        .unwrap();
+    assert_eq!(window.backgrounds[row][icon], selection);
+    assert_eq!(window.backgrounds[row][icon + 3], selection, "o of docs");
+    assert_ne!(window.backgrounds[row][icon + 4], selection, "c of docs");
+    assert_ne!(window.backgrounds[row][0], selection);
+}
+
+#[test]
+fn switching_files_marks_the_tree_without_scrolling_it() {
+    let _lock = lock();
+    let directory = project();
+    let root = fs::canonicalize(directory.path()).unwrap();
+    for index in 0..20 {
+        fs::write(root.join(format!("z_{index:02}.txt")), "").unwrap();
+    }
+    let mut state = sidebar_state(directory.path(), "README.md", SidebarPosition::Left);
+    keys(&mut state, " e");
+    keys(&mut state, "gg");
+    draw(&mut state, 80, 12);
+    assert_eq!(state.sidebar_scroll_offset(), 0);
+    keys(&mut state, "\x1b");
+    keys(
+        &mut state,
+        &format!(":e {}\n", root.join("z_19.txt").display()),
+    );
+    draw(&mut state, 80, 12);
+    assert_eq!(state.sidebar_scroll_offset(), 0, "the tree stays put");
+    assert_eq!(
+        state.sidebar_selected_name_for_test().as_deref(),
+        Some("z_19.txt")
+    );
+    // Focusing the tree brings the marked file into view.
+    keys(&mut state, " e");
+    draw(&mut state, 80, 12);
+    assert!(state.sidebar_scroll_offset() > 0);
+}
+
+#[test]
+fn gutter_signs_take_the_gap_beside_the_edge() {
+    let _lock = lock();
+    let directory = project();
+    let mut state = sidebar_state(directory.path(), "README.md", SidebarPosition::Left);
+    state.configure_mouse(true, false, false, 3, 3);
+    keys(&mut state, " e\x1b");
+    let plain = draw(&mut state, 80, 12);
+    let code_x = cells(&plain, 1, 0, 80).find('#').unwrap();
+    assert_eq!(cells(&plain, 1, 22, 24), "▕ ");
+
+    // A mark shares the git sign column, which then sits against the edge
+    // and leaves the code where it was.
+    keys(&mut state, "ma");
+    let window = draw(&mut state, 80, 12);
+    assert_eq!(cells(&window, 1, 22, 24), "▕a", "{}", window.row_text(1));
+    assert_eq!(cells(&window, 1, 0, 80).find('#').unwrap(), code_x);
+    // The tab bar keeps its place beside the edge.
+    assert_eq!(cells(&window, 0, 22, 24), cells(&plain, 0, 22, 24));
+
+    // The sign column belongs to the editor, so it no longer grabs the border.
+    drag_border(&mut state, 23, 30);
+    assert_eq!(state.sidebar_width(80), 24);
+    // The edge still does.
+    drag_border(&mut state, 22, 26);
+    assert_eq!(state.sidebar_width(80), 28);
+}
+
+fn drag_border(state: &mut EditorState, from: u16, to: u16) {
+    let mut clipboard = None;
+    let button = MouseButton::Left;
+    for event in [
+        Event::MouseClick {
+            x: from,
+            y: 3,
+            button,
+        },
+        Event::MouseDrag {
+            x: to,
+            y: 3,
+            button,
+        },
+        Event::MouseRelease {
+            x: to,
+            y: 3,
+            button,
+        },
+    ] {
+        handle_editor_event(state, &mut clipboard, event);
+    }
+}
+
+#[test]
+fn sidebar_hugs_its_rows_until_resized() {
+    let _lock = lock();
+    let directory = project();
+    let root = fs::canonicalize(directory.path()).unwrap();
+    fs::write(root.join("a_rather_long_file_name.txt"), "").unwrap();
+    let mut state =
+        EditorState::new(EditorSession::open_initial_file(root.join("README.md")).unwrap());
+    state.configure_explorer(ExplorerConfig {
+        style: ExplorerLayout::Sidebar,
+        sidebar_width: 40,
+        ..ExplorerConfig::default()
+    });
+    state.set_sidebar_root_for_test(root.clone());
+    keys(&mut state, " e");
+    // A space, the icon and its space, the name, then the edge and the gap.
+    let name = "a_rather_long_file_name.txt".len() as u16;
+    let title = root.file_name().unwrap().len() as u16;
+    let fit = 1 + 2 + name.max(title) + 2;
+    assert_eq!(state.sidebar_width(120), fit);
+    let window = draw(&mut state, 120, 12);
+    let row = (0..12)
+        .find(|row| {
+            window
+                .row_text(*row)
+                .contains("a_rather_long_file_name.txt")
+        })
+        .unwrap();
+    assert_eq!(
+        cells(&window, row, fit as usize - 3, fit as usize - 1),
+        "t▕",
+        "{}",
+        window.row_text(row)
+    );
+
+    // Reopening keeps the width it first fitted.
+    keys(&mut state, "\x1b:sidebar\n:sidebar\n");
+    assert!(state.sidebar_is_visible());
+    assert_eq!(state.sidebar_width(120), fit);
+    // `sidebar_width` caps the fit, and lifting the cap restores it.
+    state.configure_explorer(ExplorerConfig {
+        style: ExplorerLayout::Sidebar,
+        sidebar_width: 20,
+        ..ExplorerConfig::default()
+    });
+    assert_eq!(state.sidebar_width(120), 20);
+    state.configure_explorer(ExplorerConfig {
+        style: ExplorerLayout::Sidebar,
+        sidebar_width: 40,
+        ..ExplorerConfig::default()
+    });
+    assert_eq!(state.sidebar_width(120), fit);
+
+    // A dragged width sticks.
+    state.resize_sidebar(33);
+    keys(&mut state, ":sidebar\n:sidebar\n");
+    assert_eq!(state.sidebar_width(120), 33);
 }

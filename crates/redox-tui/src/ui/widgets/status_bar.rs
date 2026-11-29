@@ -1,11 +1,11 @@
 use crate::ui::helpers::visual_column;
 use crate::ui::text_style::TextStyle;
-use minui::widgets::Widget;
+use minui::widgets::{Widget, WindowView};
 use minui::{Color, Result, Window};
 use redox_core::BufferLoadPhase;
 
 use crate::app::{EditorMode, EditorState};
-use crate::ui::helpers::clip_path_with_filename;
+use crate::ui::helpers::{PartialWindow, clip_path_with_filename};
 use crate::ui::icons::{
     DIAGNOSTIC_FALLBACKS, DIAGNOSTIC_ICONS, GIT_BRANCH, ZEN, ZOOM, filetype_icon,
 };
@@ -222,6 +222,8 @@ pub struct EditorStatusBar {
     segments: Vec<Segment>,
     bg_colors: Option<TextStyle>,
     height: u16,
+    /// Columns of the bar left of the window it is drawn in, under a sidebar.
+    lead: u16,
 }
 
 impl Default for EditorStatusBar {
@@ -236,7 +238,14 @@ impl EditorStatusBar {
             segments: Vec::new(),
             bg_colors: None,
             height: 1,
+            lead: 0,
         }
+    }
+
+    /// Lays the bar out as if it began `lead` columns left of the window.
+    pub fn with_lead(mut self, lead: u16) -> Self {
+        self.lead = lead;
+        self
     }
 
     pub fn with_bg(mut self, colors: TextStyle) -> Self {
@@ -407,6 +416,26 @@ impl EditorStatusBar {
 
 impl Widget for EditorStatusBar {
     fn draw(&self, window: &mut dyn Window) -> Result<()> {
+        if self.lead > 0 {
+            let (width, height) = window.get_size();
+            let mut shifted = PartialWindow {
+                view: WindowView {
+                    window,
+                    x_offset: 0,
+                    y_offset: 0,
+                    scroll_x: self.lead,
+                    scroll_y: 0,
+                    width,
+                    height,
+                },
+                size: (width.saturating_add(self.lead), height),
+            };
+            return Self {
+                lead: 0,
+                ..self.clone()
+            }
+            .draw(&mut shifted);
+        }
         let (width, height) = window.get_size();
         let y0 = self.calculate_y(height);
 
@@ -434,11 +463,13 @@ pub fn build_editor_status_bar(state: &EditorState, style: &UiStyle) -> EditorSt
     let buffer_id = state.statusline_buffer_id();
     let Some(buffer) = state.session.buffer(buffer_id) else {
         return EditorStatusBar::new()
+            .with_lead(state.sidebar_status_lead())
             .with_height(STATUS_BAR_HEIGHT_CELLS)
             .with_bg(style.status_line.bar);
     };
     let Some(meta) = state.session.meta(buffer_id) else {
         return EditorStatusBar::new()
+            .with_lead(state.sidebar_status_lead())
             .with_height(STATUS_BAR_HEIGHT_CELLS)
             .with_bg(style.status_line.bar);
     };
@@ -547,6 +578,7 @@ pub fn build_editor_status_bar(state: &EditorState, style: &UiStyle) -> EditorSt
     let left_padding_width = side_reserve_width.saturating_sub(left_text_width);
 
     let status_bar = EditorStatusBar::new()
+        .with_lead(state.sidebar_status_lead())
         .with_height(STATUS_BAR_HEIGHT_CELLS)
         .with_bg(style.status_line.bar);
     let status_bar = status_bar.add_module(mode_module);

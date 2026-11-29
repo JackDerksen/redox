@@ -2,7 +2,7 @@
 
 mod loading;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufWriter, Write};
 use std::path::Component;
 use std::path::{Path, PathBuf};
@@ -168,6 +168,8 @@ pub struct EditorSession {
     buffers: HashMap<BufferId, BufferRecord>,
     path_index: HashMap<PathBuf, BufferId>,
     mru: Vec<BufferId>,
+    /// UI buffers kept out of the MRU order, so buffer lists and cycling skip them.
+    detached: HashSet<BufferId>,
     active: Option<BufferId>,
     next_id: u64,
     launch_dir: PathBuf,
@@ -188,6 +190,7 @@ impl Default for EditorSession {
             buffers: HashMap::new(),
             path_index: HashMap::new(),
             mru: Vec::new(),
+            detached: HashSet::new(),
             active: None,
             next_id: 0,
             launch_dir: PathBuf::new(),
@@ -308,12 +311,31 @@ impl EditorSession {
 
     /// Open an in-memory UI buffer.
     pub fn open_ui_buffer(&mut self, name: impl Into<String>, initial_text: &str) -> BufferId {
+        let id = self.insert_ui_buffer(name.into(), initial_text);
+        let _ = self.activate(id);
+        id
+    }
+
+    /// Open an in-memory UI buffer that stays out of the MRU order: buffer
+    /// lists and cycling skip it, and activating it leaves the order alone.
+    /// It is not activated.
+    pub fn open_detached_ui_buffer(
+        &mut self,
+        name: impl Into<String>,
+        initial_text: &str,
+    ) -> BufferId {
+        let id = self.insert_ui_buffer(name.into(), initial_text);
+        self.detached.insert(id);
+        id
+    }
+
+    fn insert_ui_buffer(&mut self, name: String, initial_text: &str) -> BufferId {
         let id = self.alloc_id();
         let buffer = TextBuffer::from_text(initial_text);
         let meta = BufferMeta {
             id,
             kind: BufferKind::Ui,
-            display_name: name.into(),
+            display_name: name,
             path: None,
             dirty: false,
             external_changed: false,
@@ -331,8 +353,6 @@ impl EditorSession {
                 load_status: BufferLoadStatus::not_loading(),
             },
         );
-        let _ = self.activate(id);
-
         id
     }
 
@@ -711,7 +731,7 @@ impl EditorSession {
                 continue;
             };
 
-            if was_dirty || self.buffers.len() <= 1 {
+            if was_dirty || self.mru.len() <= 1 {
                 orphan_file_buffer(self, id, old_path);
                 continue;
             }
@@ -733,9 +753,11 @@ impl EditorSession {
     ///
     /// Returns `false` if the id does not exist or this is the last remaining buffer.
     pub fn close_buffer(&mut self, id: BufferId) -> bool {
-        if !self.buffers.contains_key(&id) || self.buffers.len() <= 1 {
+        let detached = self.detached.contains(&id);
+        if !self.buffers.contains_key(&id) || (!detached && self.mru.len() <= 1) {
             return false;
         }
+        self.detached.remove(&id);
 
         if let Some(rec) = self.buffers.remove(&id)
             && let Some(path) = rec.meta.path
@@ -1130,6 +1152,9 @@ impl EditorSession {
     }
 
     fn promote_mru(&mut self, id: BufferId) {
+        if self.detached.contains(&id) {
+            return;
+        }
         if let Some(pos) = self.mru.iter().position(|cur| *cur == id) {
             self.mru.remove(pos);
         }

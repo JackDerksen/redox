@@ -14,8 +14,12 @@ pub(super) enum SplitSide {
 pub(super) enum ResizeTarget {
     Editor(Vec<SplitSide>),
     Terminal,
-    /// The sidebar's right border; holds the sidebar's left edge on screen.
-    Sidebar(u16),
+    /// The sidebar's inner edge. Holds the column of its outer side: the left
+    /// edge when docked left, or one past the right edge when docked right.
+    Sidebar {
+        outer: u16,
+        docked_left: bool,
+    },
 }
 
 impl EditorState {
@@ -102,8 +106,14 @@ impl EditorState {
                 self.terminal.move_separator(row);
                 self.request_redraw();
             }
-            ResizeTarget::Sidebar(left) => {
-                self.resize_sidebar(column.saturating_sub(*left).saturating_add(1));
+            ResizeTarget::Sidebar { outer, docked_left } => {
+                // The edge sits one cell in from the sidebar's inner side.
+                let width = if *docked_left {
+                    column.saturating_sub(*outer).saturating_add(2)
+                } else {
+                    outer.saturating_sub(column).saturating_add(1)
+                };
+                self.resize_sidebar(width);
             }
             ResizeTarget::Editor(path) => {
                 let Some((SplitNode::Split { axis, .. }, area)) =

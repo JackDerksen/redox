@@ -128,10 +128,27 @@ pub(crate) fn handle_editor_event_inner(
         }
         return !state.should_quit;
     }
-    if state.handle_sidebar_key(&event) {
-        state.log_event("sidebar_input", serde_json::Value::Null);
-        return !state.should_quit;
+    if state.sidebar_takes_event(&event) {
+        // Keys edit the tree's own buffer, which is active only while they run.
+        let entered = state.enter_sidebar_buffer();
+        let keep_running = if state.handle_sidebar_key(&event) {
+            state.log_event("sidebar_input", serde_json::Value::Null);
+            !state.should_quit
+        } else {
+            handle_editor_key(state, clipboard, event)
+        };
+        state.leave_sidebar_buffer(entered);
+        return keep_running;
     }
+    handle_editor_key(state, clipboard, event)
+}
+
+/// Handles a key for whichever buffer is active.
+fn handle_editor_key(
+    state: &mut EditorState,
+    clipboard: &mut Option<Clipboard>,
+    event: Event,
+) -> bool {
     if state.handle_dashboard_event(&event) {
         state.log_event("dashboard_input", serde_json::Value::Null);
         return !state.should_quit;

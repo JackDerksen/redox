@@ -190,6 +190,18 @@ pub(crate) fn draw_popup_background(
     height: u16,
     fallback_buffer_id: Option<BufferId>,
 ) -> minui::Result<()> {
+    draw_popup_background_content(state, style, window, width, height, fallback_buffer_id)?;
+    crate::view::draw_sidebar_overlay(state, style, window)
+}
+
+fn draw_popup_background_content(
+    state: &mut EditorState,
+    style: &UiStyle,
+    window: &mut dyn Window,
+    width: u16,
+    height: u16,
+    fallback_buffer_id: Option<BufferId>,
+) -> minui::Result<()> {
     let background_style = style.dimmed_by(
         style.dim_amount * state.pane_focus_dimming(state.active_pane_id(), Instant::now()),
     );

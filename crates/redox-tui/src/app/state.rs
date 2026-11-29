@@ -131,7 +131,6 @@ struct PaneFocusTransition {
     duration: Duration,
     from: Vec<(PaneId, f32)>,
     terminal_from: f32,
-    sidebar_from: f32,
     popup_from: f32,
 }
 
@@ -476,7 +475,6 @@ pub struct EditorState {
     pane_zoomed: bool,
     pane_focus_transition: Option<PaneFocusTransition>,
     terminal_focused: bool,
-    sidebar_focus_dimmed: bool,
     popup_background_dimmed: bool,
     next_pane_id: usize,
     pane_use_tick: u64,
@@ -576,7 +574,6 @@ impl EditorState {
             pane_zoomed: false,
             pane_focus_transition: None,
             terminal_focused: false,
-            sidebar_focus_dimmed: false,
             popup_background_dimmed: false,
             next_pane_id: 1,
             pane_use_tick: 1,
@@ -1063,6 +1060,19 @@ impl EditorState {
             }
             return;
         }
+        let (toward_sidebar, toward_editor) = match self.sidebar_position() {
+            crate::config::SidebarPosition::Left => (SplitDirection::Left, SplitDirection::Right),
+            crate::config::SidebarPosition::Right => (SplitDirection::Right, SplitDirection::Left),
+        };
+        if self.sidebar_is_focused() {
+            if direction == SplitDirection::Down && self.terminal.is_visible() {
+                self.unfocus_sidebar();
+                self.terminal.set_focused(true);
+            } else if direction == toward_editor {
+                self.unfocus_sidebar();
+            }
+            return;
+        }
         let rects = self.split_layout_rects(
             self.editor_area_width_cells as u16,
             self.editor_area_height_rows as u16,
@@ -1153,7 +1163,7 @@ impl EditorState {
             self.close_completion();
             self.unfocus_sidebar();
             self.terminal.set_focused(true);
-        } else if direction == SplitDirection::Left && self.sidebar_is_visible() {
+        } else if direction == toward_sidebar && self.sidebar_is_visible() {
             self.focus_sidebar();
         }
     }
@@ -1232,7 +1242,6 @@ impl EditorState {
     /// The dimming a pane settles at once any focus fade has finished.
     pub(crate) fn resting_pane_focus_dimming(&self, pane_id: PaneId) -> f32 {
         if !self.terminal_focused
-            && !self.sidebar_focus_dimmed
             && !self.popup_background_dimmed
             && self.pane_draws_as_active(pane_id)
         {
@@ -1251,16 +1260,6 @@ impl EditorState {
             })
     }
 
-    /// The sidebar recedes like the terminal panel while the editor has focus.
-    pub(crate) fn sidebar_focus_dimming(&self, now: Instant) -> f32 {
-        let target = if self.sidebar_focus_dimmed { 0.0 } else { 1.0 };
-        self.pane_focus_transition
-            .as_ref()
-            .map_or(target, |transition| {
-                transition.interpolate(transition.sidebar_from, target, now)
-            })
-    }
-
     fn start_pane_focus_transition(&mut self, now: Instant) {
         let duration = self.animations.duration(self.animations.focus_fade_ms);
         self.pane_focus_transition = (!duration.is_zero()).then(|| PaneFocusTransition {
@@ -1272,7 +1271,6 @@ impl EditorState {
                 .map(|pane| (pane.id, self.pane_focus_dimming(pane.id, now)))
                 .collect(),
             terminal_from: self.terminal_focus_dimming(now),
-            sidebar_from: self.sidebar_focus_dimming(now),
             popup_from: self.popup_background_dimming(now),
         });
     }
@@ -1292,18 +1290,13 @@ impl EditorState {
 
     pub(crate) fn sync_focus(&mut self, now: Instant) {
         let focused = self.terminal.is_focused();
-        let sidebar_focused = self.sidebar_is_focused() && self.mode == EditorMode::Normal;
         let popup_dimmed = (self.mode.has_popup_overlay() && self.substitute_preview().is_none())
             || self.explorer_is_active()
             || self.about_is_active()
             || self.which_key_popup(now).is_some();
-        if focused != self.terminal_focused
-            || sidebar_focused != self.sidebar_focus_dimmed
-            || popup_dimmed != self.popup_background_dimmed
-        {
+        if focused != self.terminal_focused || popup_dimmed != self.popup_background_dimmed {
             self.start_pane_focus_transition(now);
             self.terminal_focused = focused;
-            self.sidebar_focus_dimmed = sidebar_focused;
             self.popup_background_dimmed = popup_dimmed;
             self.request_redraw();
         }

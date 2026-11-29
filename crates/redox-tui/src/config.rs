@@ -201,17 +201,29 @@ pub enum ExplorerLayout {
     /// The editable, oil-style directory popup.
     #[default]
     Popup,
-    /// A persistent project tree docked to the left of the editor.
+    /// A persistent, editable project tree docked beside the editor.
     Sidebar,
 }
 
 pub const MIN_SIDEBAR_WIDTH: u16 = 12;
+
+/// Which edge of the window the sidebar docks to.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SidebarPosition {
+    /// Beside the editor, which narrows to make room.
+    #[default]
+    Left,
+    /// Over the right edge of the editor, which keeps its full width.
+    Right,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ExplorerConfig {
     pub style: ExplorerLayout,
     pub sidebar_width: u16,
+    pub sidebar_position: SidebarPosition,
     pub sidebar_show_hidden: bool,
     pub sidebar_open_on_start: bool,
     pub sidebar_follow_current_file: bool,
@@ -222,6 +234,7 @@ impl Default for ExplorerConfig {
         Self {
             style: ExplorerLayout::Popup,
             sidebar_width: 30,
+            sidebar_position: SidebarPosition::Left,
             sidebar_show_hidden: true,
             sidebar_open_on_start: false,
             sidebar_follow_current_file: true,

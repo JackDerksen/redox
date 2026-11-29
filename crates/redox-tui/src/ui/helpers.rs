@@ -178,3 +178,77 @@ pub(crate) fn visual_column(line: &str, char_col: usize) -> usize {
     }
     width
 }
+
+/// A clipped view that reports a larger size than it paints, so a widget lays
+/// itself out for the whole area while only part of it is drawn here.
+pub(crate) struct PartialWindow<'a> {
+    pub(crate) view: minui::widgets::WindowView<'a>,
+    pub(crate) size: (u16, u16),
+}
+
+impl minui::Window for PartialWindow<'_> {
+    fn write_str(&mut self, y: u16, x: u16, s: &str) -> minui::Result<()> {
+        self.view.write_str(y, x, s)
+    }
+
+    fn write_str_colored(
+        &mut self,
+        y: u16,
+        x: u16,
+        s: &str,
+        colors: ColorPair,
+    ) -> minui::Result<()> {
+        self.view.write_str_colored(y, x, s, colors)
+    }
+
+    fn write_str_styled(
+        &mut self,
+        y: u16,
+        x: u16,
+        text: &str,
+        style: minui::Style,
+    ) -> minui::Result<()> {
+        self.view.write_str_styled(y, x, text, style)
+    }
+
+    fn flush(&mut self) -> minui::Result<()> {
+        self.view.flush()
+    }
+
+    fn request_cursor(&mut self, cursor: minui::window::CursorSpec) {
+        let (x, y) = (cursor.x, cursor.y);
+        let visible_x = x >= self.view.scroll_x && x - self.view.scroll_x < self.view.width;
+        let visible_y = y >= self.view.scroll_y && y - self.view.scroll_y < self.view.height;
+        if visible_x && visible_y {
+            self.view.request_cursor(cursor);
+        }
+    }
+
+    fn clear_cursor_request(&mut self) {
+        self.view.clear_cursor_request();
+    }
+
+    fn set_cursor_position(&mut self, x: u16, y: u16) -> minui::Result<()> {
+        self.view.set_cursor_position(x, y)
+    }
+
+    fn show_cursor(&mut self, show: bool) -> minui::Result<()> {
+        self.view.show_cursor(show)
+    }
+
+    fn get_size(&self) -> (u16, u16) {
+        self.size
+    }
+
+    fn clear_screen(&mut self) -> minui::Result<()> {
+        self.view.clear_screen()
+    }
+
+    fn clear_line(&mut self, y: u16) -> minui::Result<()> {
+        self.view.clear_line(y)
+    }
+
+    fn clear_area(&mut self, y1: u16, x1: u16, y2: u16, x2: u16) -> minui::Result<()> {
+        self.view.clear_area(y1, x1, y2, x2)
+    }
+}

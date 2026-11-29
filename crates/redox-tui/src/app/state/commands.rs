@@ -311,15 +311,30 @@ const COMMANDS: &[CommandDefinition] = &[
     },
     CommandDefinition {
         names: &["w"],
-        editor_context: |state, _| state.active_buffer_is_surface() && !state.explorer_is_active(),
+        editor_context: |state, _| {
+            state.active_buffer_is_surface()
+                && !state.explorer_is_active()
+                && !state.sidebar_buffer_is_active()
+        },
         run: |state, argument| {
             state.write_current_file(argument);
         },
     },
     CommandDefinition {
         names: &["wq"],
-        editor_context: |state, _| state.active_buffer_is_surface() && !state.explorer_is_active(),
+        editor_context: |state, _| {
+            state.active_buffer_is_surface()
+                && !state.explorer_is_active()
+                && !state.sidebar_buffer_is_active()
+        },
         run: |state, argument| {
+            if state.sidebar_buffer_is_active() {
+                // Like `:q`, this closes the sidebar rather than Redox.
+                if state.write_current_file(argument) {
+                    state.leave_sidebar_surface(true);
+                }
+                return;
+            }
             if state.write_current_file(argument) {
                 if state.has_unsaved_changes() {
                     state.set_status(state.unsaved_changes_message());
@@ -1135,6 +1150,13 @@ impl EditorState {
 
     pub(super) fn write_current_file(&mut self, path_arg: &str) -> bool {
         self.save_confirmation = None;
+        if self.sidebar_buffer_is_active() {
+            if !path_arg.is_empty() {
+                self.set_status("sidebar writes do not accept a file name");
+                return false;
+            }
+            return self.write_sidebar_tree(false);
+        }
         if self.explorer_is_active() {
             if !path_arg.is_empty() {
                 self.set_status("explorer writes do not accept a file name");
@@ -1365,6 +1387,9 @@ impl EditorState {
             .collect();
 
         if dirty.is_empty() {
+            if self.sidebar_buffer_is_dirty() {
+                return "unsaved changes in the sidebar".to_string();
+            }
             return "unsaved changes".to_string();
         }
 

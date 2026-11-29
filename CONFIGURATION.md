@@ -462,6 +462,7 @@ explorer entry open the one chosen by `style`.
 [explorer]
 style = "popup"
 sidebar_width = 30
+sidebar_position = "left"
 sidebar_show_hidden = true
 sidebar_open_on_start = false
 sidebar_follow_current_file = true
@@ -469,37 +470,67 @@ sidebar_follow_current_file = true
 
 | Option | Default | Behaviour |
 | --- | --- | --- |
-| `style` | `"popup"` | `"popup"` opens the editable, oil-style directory popup. `"sidebar"` docks a project tree on the left of the editor. |
-| `sidebar_width` | `30` | Sidebar columns, including its border, from `12`. Drag the border with the mouse to resize it for the session. The editor always keeps at least 20 columns; narrower terminals hide the sidebar. |
+| `style` | `"popup"` | `"popup"` opens the editable, oil-style directory popup. `"sidebar"` docks an editable project tree beside the editor. |
+| `sidebar_position` | `"left"` | `"left"` narrows the editor to make room for the sidebar. `"right"` draws the sidebar over the right side of the editor, which keeps its full width. |
+| `sidebar_width` | `30` | The widest the sidebar sizes itself, in columns including its border, from `12`. When it first opens, the sidebar fits its widest listed row, up to this width, and keeps that width. Drag the border with the mouse to set a width for the session; it then stays at that width. The editor always keeps at least 20 columns; narrower terminals hide the sidebar. |
 | `sidebar_show_hidden` | `true` | List dotfiles and dot-directories. `.git` is never listed. |
 | `sidebar_open_on_start` | `false` | Open the sidebar, without focus, when Redox starts. Requires `style = "sidebar"`. |
-| `sidebar_follow_current_file` | `true` | Expand the tree to the file shown in the editor and select it whenever the editor switches files. |
+| `sidebar_follow_current_file` | `true` | Expand the tree to the file shown in the editor and select it whenever the editor switches files. The tree keeps its scroll position; focusing it brings the file into view. |
 
-The sidebar is rooted at the directory Redox was launched from. `:sidebar`
-toggles it in either style. With `style = "sidebar"`, `<leader>e` opens and
-focuses it, focuses it when it is open, and closes it when it already has focus.
-`Ctrl-w h` from the leftmost split also moves into it, and `Ctrl-w l` moves back.
-While it has focus, the editor dims as it does for the terminal panel, and these
-keys apply:
+The sidebar is rooted at the directory Redox was launched from; `redox <dir>`
+(for example `redox .`) roots it at `<dir>` and opens it, focused, beside an
+empty buffer. `:sidebar` toggles it in either style. With `style = "sidebar"`,
+`<leader>e` opens and focuses it, focuses it when it is open, and closes it when
+it already has focus. `Ctrl-w h` from the leftmost split moves into a left
+sidebar and `Ctrl-w l` moves back; for a right sidebar, `Ctrl-w l` from the
+rightmost split moves in and `Ctrl-w h` moves back.
+Neither the editor nor the sidebar dims while the other has focus. The status
+line sits below the sidebar and runs the full width of the window.
+
+A left sidebar narrows the editor. Git signs and marks sit directly against
+its border, in place of the space that otherwise separates it from the line
+numbers, so the code stays put when they appear. A right sidebar leaves the
+editor its full width and draws over the right side of the code; popups still
+draw above it.
+
+The tree is an editable buffer, like the explorer popup. Each line is one
+entry: two spaces of indentation per level, then its name, with `/` after a
+directory. Edit it with the usual motions and operators, and the tree's guides
+and nesting follow the text as you type. `:w` applies every change in the
+expanded folders:
+
+- change a name to rename the entry;
+- add a line to create a file, or a directory when it ends in `/`;
+- move a line, or change its indentation, to move the entry into another
+  directory (a name that leaves one folder and appears in another moves);
+- delete a line to delete the entry. `:w` lists everything that will be deleted
+  and waits for `y`.
+
+If any step fails, the changes already made are rolled back. A `●` after the
+project name marks unsaved edits. `:q` and `:wq` close the sidebar, and `:q`
+refuses while edits are unsaved; `u` undoes them. These keys have tree-specific
+meanings:
 
 | Key | Action |
 | --- | --- |
-| `j` / `k`, arrows, `gg`, `G`, `Ctrl-d` / `Ctrl-u` | Move the selection (counts work) |
-| `Enter` / `o` | Open the file, or expand or collapse the directory |
-| `l` / `Right` | Open the file, expand the directory, or step into an expanded one |
-| `h` / `Left` | Collapse the directory, or select the parent |
-| `e` | Open the explorer popup in the selected directory to create, rename, or delete entries |
-| `H` | Show or hide dotfiles for this session |
-| `R` | Re-read the tree from disk |
-| `Esc` | Return focus to the editor |
-| `q` | Close the sidebar |
+| `Enter` | Open the file, or expand or collapse the directory |
+| `-` | Move to the containing directory and collapse it |
+| `o` / `O` | Start a new entry below or above. Below an expanded directory, it starts inside it |
+| `g.` | Show or hide dotfiles for this session |
+| `:w` | Apply renames, creations, moves, and deletions |
+| `y` | Confirm the deletions listed by `:w` |
+| `Esc` | Return focus to the editor (in normal mode) |
+| `:q` | Close the sidebar |
 
-`:` commands, the finder, `<leader>x`, pin slots, zen, and custom command
-bindings work while the tree has focus; editing keys are ignored. Opening a file
-returns focus to the editor. The tree refreshes after saves and explorer writes,
-and marks files with their Git status and, for open files, their error or
-warning count. With `mouse = true`, click a file to open it, click a directory to
-expand or collapse it, and scroll the tree with the wheel.
+A directory with unsaved changes inside cannot be collapsed until they are
+written or undone. `:` commands, the finder, `<leader>x`, pin slots, zen, and
+custom command bindings work while the tree has focus. Opening a file returns
+focus to the editor. While it has no unsaved edits, the tree refreshes after
+saves and explorer writes and whenever it regains focus. Changed files and
+folders have their names coloured by Git status, and open files with problems
+show their error or warning count. With `mouse = true`, click a file to open
+it, click a directory to expand or collapse it, scroll the tree with the wheel,
+and drag its edge to resize it.
 
 ## Tab bar
 
@@ -854,11 +885,17 @@ it.
 - Inline diagnostics: `diagnostic.error`, `diagnostic.warning`,
   `diagnostic.information`, `diagnostic.hint`, `diagnostic.error_range`
 - Explorer: `explorer.border`, `explorer.title`, `explorer.file`,
-  `explorer.directory`, `explorer.executable`, `explorer.hidden`. The sidebar
-  tree uses these for its entries.
-- Sidebar: `sidebar.title`, `sidebar.guide`, `sidebar.selected`,
-  `sidebar.current`, `sidebar.border`. A transparent `sidebar.selected`
-  foreground keeps each entry's own colour.
+  `explorer.directory`, `explorer.executable`, `explorer.hidden`
+- Sidebar: `sidebar.title`, `sidebar.text`, `sidebar.hidden`, `sidebar.guide`,
+  `sidebar.selected`, `sidebar.current`, `sidebar.border`. The background of
+  `sidebar.text` is the sidebar's surface, and `sidebar.border` colours the
+  line along its inner edge. One cell in the editor's background separates
+  that line from the code, unless git signs or marks fill it. Icons always use `sidebar.text` or
+  `sidebar.hidden`; names of changed files and folders take their `git.*`
+  colour instead. `sidebar.selected` marks the cursor row while the tree has
+  focus, and `sidebar.current` the file shown in the editor. A transparent
+  foreground or background in either keeps the row's own. A visual selection
+  in the tree uses the theme's selection colours.
 - Tab bar: `tabline.fill`, `tabline.active`, `tabline.inactive`,
   `tabline.indicator`, `tabline.modified`
 - Finder and shared modal lists: `finder.border`, `finder.title`, `finder.text`,

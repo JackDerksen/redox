@@ -39,6 +39,10 @@ impl EditorState {
     }
 
     fn close_active_surface_buffer_inner(&mut self, suppress_quit_after_close: bool) -> bool {
+        if self.sidebar_buffer_is_active() {
+            // `:q` closes the sidebar; Escape hands focus back to the editor.
+            return self.leave_sidebar_surface(!suppress_quit_after_close);
+        }
         let active_id = self.session.active_id();
         let is_explorer = self
             .explorer

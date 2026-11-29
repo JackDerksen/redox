@@ -1,186 +1,306 @@
-//! Draws the docked project tree beside the editor.
+//! Draws the docked project tree from its text.
+//!
+//! Each line is drawn from its own text, with guides in the indentation and an
+//! icon before the name, so the tree takes its new shape as it is edited.
 
 use std::path::Path;
 
+use minui::window::CursorSpec;
 use minui::{Color, Window};
 
-use crate::app::EditorState;
-use crate::app::state::sidebar::{SIDEBAR_HEADER_ROWS, SidebarRow};
+use crate::app::state::sidebar::tree::ShapeLine;
+use crate::app::state::sidebar::{SIDEBAR_GLYPH_CELLS, SIDEBAR_HEADER_ROWS, SidebarSelection};
+use crate::app::{EditorMode, EditorState};
+use crate::config::SidebarPosition;
 use crate::ui::UiStyle;
 use crate::ui::helpers::text_width;
 use crate::ui::icons::{DIAGNOSTIC_ERROR, DIAGNOSTIC_WARNING, file_icon, folder_icon};
 use crate::ui::text_style::TextStyle;
 use crate::ui::widgets::popup::clip_text_to_cells;
 
-const GIT_STATUS_DOT: &str = "●";
+const EDGE_LEFT: &str = "▏";
+const EDGE_RIGHT: &str = "▕";
+const MODIFIED_MARKER: &str = "●";
 const ERROR_FALLBACK: &str = "!";
 const WARNING_FALLBACK: &str = "△";
 
-/// Draws the sidebar into `window`; its last column is the border.
+/// Draws the sidebar into `window`, edge included. Rows past the window's
+/// height are skipped, so the caller can draw the tree in parts.
 pub(crate) fn draw_sidebar(
     state: &mut EditorState,
     style: &UiStyle,
     window: &mut dyn Window,
 ) -> minui::Result<()> {
     let (width, height) = window.get_size();
-    if width < 2 || height == 0 {
+    if width < 3 || height == 0 {
         return Ok(());
     }
-    let content_w = width - 1;
     let current = state.current_editor_file();
     let diagnostics = state.open_file_diagnostics();
+    let mode = state.mode;
     let tree_h = height.saturating_sub(SIDEBAR_HEADER_ROWS) as usize;
-    let (root, rows, scroll, selected, focused) = {
-        let frame = state.sidebar_frame(tree_h);
-        let end = (frame.scroll + tree_h).min(frame.rows.len());
-        (
-            frame.root.to_path_buf(),
-            frame.rows[frame.scroll.min(end)..end].to_vec(),
-            frame.scroll,
-            frame.selected,
-            frame.focused,
-        )
+    // Git lookups need the state, which the frame borrows, so they come first.
+    let Some((start, end, paths)) = state.sidebar_frame(tree_h).map(|frame| {
+        let end = (frame.scroll + tree_h).min(frame.lines.len());
+        let start = frame.scroll.min(end);
+        let paths: Vec<_> = frame.lines[start..end]
+            .iter()
+            .map(|line| line.path.clone())
+            .collect();
+        (start, end, paths)
+    }) else {
+        return Ok(());
+    };
+    let git: Vec<Option<TextStyle>> = paths
+        .iter()
+        .map(|path| {
+            state
+                .sidebar_git_status(path)
+                .map(|status| style.git.file_status(status))
+        })
+        .collect();
+    let Some(frame) = state.sidebar_frame(tree_h) else {
+        return Ok(());
     };
 
-    let base = style.explorer.file;
+    // The edge glyph sits against the editor side of its cell, so its cell
+    // already spaces it from the tree; a gap cell spaces it from the code.
+    let (content_x, edge_x, gap_x, edge) = match frame.position {
+        SidebarPosition::Left => (0, width - 2, width - 1, EDGE_RIGHT),
+        SidebarPosition::Right => (2, 1, 0, EDGE_LEFT),
+    };
+    let content_w = width - 2;
     let blank = " ".repeat(content_w as usize);
+    let gap = TextStyle {
+        format: Default::default(),
+        ..style.editor_text
+    };
     for y in 0..height {
-        window.write_str_styled(y, 0, &blank, base.into())?;
-        window.write_str_styled(y, content_w, "│", style.sidebar.border.into())?;
+        window.write_str_styled(y, content_x, &blank, style.sidebar.text.into())?;
+        window.write_str_styled(y, edge_x, edge, style.sidebar.border.into())?;
+        window.write_str_styled(y, gap_x, " ", gap.into())?;
     }
 
-    let mut title = format!(" {}", home_relative(&root));
-    if text_width(&title) > content_w as usize
-        && let Some(name) = root.file_name()
+    // Header: the project, and a dot while edits wait for `:w`.
+    let marker_w = if frame.modified {
+        text_width(MODIFIED_MARKER) + 1
+    } else {
+        0
+    };
+    let room = (content_w as usize).saturating_sub(marker_w);
+    let mut title = format!(" {}", home_relative(frame.root));
+    if text_width(&title) > room
+        && let Some(name) = frame.root.file_name()
     {
         title = format!(" {}", name.to_string_lossy());
     }
-    let title = clip_text_to_cells(&title, content_w as usize);
-    window.write_str_styled(0, 0, &title, style.sidebar.title.into())?;
+    let title = clip_text_to_cells(&title, room);
+    window.write_str_styled(0, content_x, &title, style.sidebar.title.into())?;
+    if frame.modified {
+        let x = content_x + text_width(&title) as u16 + 1;
+        window.write_str_styled(0, x, MODIFIED_MARKER, style.sidebar.title.into())?;
+    }
 
-    for (offset, row) in rows.iter().enumerate() {
+    let layout = RowLayout {
+        x: content_x + 1,
+        limit: content_x + content_w,
+    };
+    for (offset, line) in frame.lines[start..end].iter().enumerate() {
+        let index = start + offset;
         let y = SIDEBAR_HEADER_ROWS + offset as u16;
-        let is_selected = focused && scroll + offset == selected;
-        let is_current = !row.is_dir && current.as_deref() == Some(row.path.as_path());
-        let git_status = state.sidebar_git_status(&row.path);
-        let row_diagnostics = diagnostics.get(&row.path).copied();
-        draw_row(
+        draw_line(
             window,
             style,
-            RowDraw {
-                row,
+            &layout,
+            LineDraw {
+                line,
                 y,
-                width: content_w,
-                selected: is_selected,
-                current: is_current,
-                git: git_status.map(|status| style.git.file_status(status)),
-                diagnostics: row_diagnostics,
+                selected: frame.focused && index == frame.cursor.line,
+                current: !line.is_dir && current.as_deref() == Some(line.path.as_path()),
+                git: git.get(offset).copied().flatten(),
+                diagnostics: diagnostics.get(&line.path).copied(),
+                selection: frame
+                    .selection
+                    .and_then(|selection| row_selection(&selection, index, line)),
             },
         )?;
+    }
+
+    let cursor_shown = matches!(
+        mode,
+        EditorMode::Normal
+            | EditorMode::Insert
+            | EditorMode::Visual
+            | EditorMode::VisualLine
+            | EditorMode::VisualBlock
+    );
+    if frame.focused
+        && cursor_shown
+        && (start..end).contains(&frame.cursor.line)
+        && let Some(line) = frame.lines.get(frame.cursor.line)
+    {
+        let column = layout.x as usize + display_column(line, frame.cursor.col);
+        if column < layout.limit as usize {
+            window.request_cursor(CursorSpec {
+                x: column as u16,
+                y: SIDEBAR_HEADER_ROWS + (frame.cursor.line - start) as u16,
+                visible: true,
+            });
+        }
     }
     Ok(())
 }
 
-struct RowDraw<'a> {
-    row: &'a SidebarRow,
+/// Where a line's text goes, in window columns.
+struct RowLayout {
+    x: u16,
+    limit: u16,
+}
+
+struct LineDraw<'a> {
+    line: &'a ShapeLine,
     y: u16,
-    width: u16,
     selected: bool,
     current: bool,
     git: Option<TextStyle>,
     diagnostics: Option<(usize, usize)>,
+    selection: Option<RowSelection>,
 }
 
-fn draw_row(window: &mut dyn Window, style: &UiStyle, draw: RowDraw<'_>) -> minui::Result<()> {
-    let RowDraw {
-        row,
+/// How much of a row a visual selection covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowSelection {
+    /// The whole row, as in linewise visual mode.
+    Whole,
+    /// Display cells from the text's start, end exclusive.
+    Cells(usize, usize),
+}
+
+/// The display cell of buffer column `col`, counted from the text's start.
+/// The icon sits between the indentation and the name.
+fn display_column(line: &ShapeLine, col: usize) -> usize {
+    if col < line.indent || line.blank {
+        return col;
+    }
+    let before: String = line.name.chars().take(col - line.indent).collect();
+    let name_chars = line.name.chars().count();
+    let past_name = (col - line.indent).saturating_sub(name_chars);
+    line.indent + SIDEBAR_GLYPH_CELLS + text_width(&before) + past_name
+}
+
+fn row_selection(
+    selection: &SidebarSelection,
+    index: usize,
+    line: &ShapeLine,
+) -> Option<RowSelection> {
+    if selection.mode == EditorMode::VisualLine {
+        return (selection.start.line..=selection.end.line)
+            .contains(&index)
+            .then_some(RowSelection::Whole);
+    }
+    let len = line.indent + line.name.chars().count() + usize::from(line.is_dir);
+    let (from, to) = selection.columns(index, len)?;
+    // A selection from the name's first character takes its icon too.
+    let from = if from == line.indent && !line.blank {
+        line.indent
+    } else {
+        display_column(line, from)
+    };
+    let to = display_column(line, to).max(from + 1);
+    Some(RowSelection::Cells(from, to))
+}
+
+fn draw_line(
+    window: &mut dyn Window,
+    style: &UiStyle,
+    layout: &RowLayout,
+    draw: LineDraw<'_>,
+) -> minui::Result<()> {
+    let LineDraw {
+        line,
         y,
-        width,
         selected,
         current,
         git,
         diagnostics,
+        selection,
     } = draw;
-    let background = if selected && style.sidebar.selected.bg != Color::Transparent {
-        style.sidebar.selected.bg
+    let sidebar = &style.sidebar;
+    let background = if selection == Some(RowSelection::Whole) {
+        style.theme.selection_bg
+    } else if selected && sidebar.selected.bg != Color::Transparent {
+        sidebar.selected.bg
+    } else if current && sidebar.current.bg != Color::Transparent {
+        sidebar.current.bg
     } else {
-        style.explorer.file.bg
+        sidebar.text.bg
     };
     let on_row = |text: TextStyle| TextStyle {
         bg: background,
         ..text
     };
-    if selected {
-        window.write_str_styled(
-            y,
-            0,
-            &" ".repeat(width as usize),
-            on_row(style.explorer.file).into(),
-        )?;
+    let row_x = layout.x.saturating_sub(1);
+    if background != sidebar.text.bg {
+        let width = layout.limit.saturating_sub(row_x) as usize;
+        window.write_str_styled(y, row_x, &" ".repeat(width), on_row(sidebar.text).into())?;
     }
 
     let mut writer = RowWriter {
         window,
         y,
-        x: 1,
-        limit: width,
+        x: layout.x,
+        limit: layout.limit,
+        origin: layout.x,
+        selection: match selection {
+            Some(RowSelection::Cells(from, to)) => Some((from, to)),
+            _ => None,
+        },
+        selection_bg: style.theme.selection_bg,
     };
-    for continues in &row.guides {
-        writer.write(
-            if *continues { "│ " } else { "  " },
-            on_row(style.sidebar.guide),
-        )?;
+    // Indentation, with the guides at their columns, left to right.
+    let mut column = 0;
+    for (guide_col, glyph) in &line.guides {
+        if *guide_col > column {
+            writer.write(&" ".repeat(guide_col - column), on_row(sidebar.text))?;
+        }
+        writer.write(&glyph.to_string(), on_row(sidebar.guide))?;
+        column = guide_col + 1;
     }
-    if row.depth > 0 {
-        writer.write(
-            if row.is_last { "└ " } else { "│ " },
-            on_row(style.sidebar.guide),
-        )?;
+    if line.indent > column {
+        writer.write(&" ".repeat(line.indent - column), on_row(sidebar.text))?;
+    }
+    if line.blank {
+        return Ok(());
     }
 
-    let mut name_style = if row.is_dir {
-        style.explorer.directory
-    } else if row.hidden {
-        style.explorer.hidden
+    // Icons stay muted; the name carries git status, then focus and current file.
+    let base = if line.hidden() {
+        sidebar.hidden
     } else {
-        style.explorer.file
+        sidebar.text
     };
-    if row.is_dir && row.hidden {
-        name_style = TextStyle {
-            fg: style.explorer.hidden.fg,
-            ..name_style
-        };
-    }
-    if current {
-        name_style = TextStyle {
-            fg: style.sidebar.current.fg,
-            bg: name_style.bg,
-            format: name_style.format.merge(style.sidebar.current.format),
-        };
-    }
-    if selected {
-        if style.sidebar.selected.fg != Color::Transparent {
-            name_style.fg = style.sidebar.selected.fg;
+    let mut name_style = base;
+    for (active, role) in [(current, sidebar.current), (selected, sidebar.selected)] {
+        if active {
+            if role.fg != Color::Transparent {
+                name_style.fg = role.fg;
+            }
+            name_style.format = name_style.format.merge(role.format);
         }
-        name_style.format = name_style.format.merge(style.sidebar.selected.format);
     }
-    let glyph = match (row.is_dir, style.icons_enabled) {
-        (true, true) => folder_icon(row.expanded),
-        (true, false) if row.expanded => "▾",
+    if let Some(git) = git {
+        name_style.fg = git.fg;
+    }
+    let expanded = line.has_children;
+    let glyph = match (line.is_dir, style.icons_enabled) {
+        (true, true) => folder_icon(expanded),
+        (true, false) if expanded => "▾",
         (true, false) => "▸",
-        (false, true) => file_icon(&row.path),
+        (false, true) => file_icon(&line.path),
         (false, false) => " ",
     };
-    let glyph_style = if row.is_dir {
-        TextStyle {
-            format: Default::default(),
-            ..name_style
-        }
-    } else {
-        style.explorer.file
-    };
-    writer.write(glyph, on_row(glyph_style))?;
-    writer.write(" ", on_row(name_style))?;
+    writer.write(glyph, on_row(base))?;
+    writer.write(" ", on_row(base))?;
 
     let mut markers: Vec<(String, TextStyle)> = Vec::new();
     if let Some((errors, warnings)) = diagnostics {
@@ -207,12 +327,6 @@ fn draw_row(window: &mut dyn Window, style: &UiStyle, draw: RowDraw<'_>) -> minu
         };
         markers.push((format!("{icon}{count}"), TextStyle::new(color, background)));
     }
-    if let Some(git) = git {
-        markers.push((
-            GIT_STATUS_DOT.to_string(),
-            TextStyle::new(git.fg, background),
-        ));
-    }
     let markers_w: usize = markers
         .iter()
         .map(|(text, _)| text_width(text) + 1)
@@ -220,11 +334,14 @@ fn draw_row(window: &mut dyn Window, style: &UiStyle, draw: RowDraw<'_>) -> minu
 
     let name_room = (writer.limit as usize)
         .saturating_sub(writer.x as usize)
-        .saturating_sub(markers_w + 1);
-    let name = clip_text_to_cells(&row.name, name_room);
+        .saturating_sub(markers_w);
+    let name = clip_text_to_cells(&line.name, name_room);
     writer.write(&name, on_row(name_style))?;
+    if line.is_dir && text_width(&name) == text_width(&line.name) {
+        writer.write("/", on_row(sidebar.hidden))?;
+    }
 
-    let mut x = width.saturating_sub(markers_w as u16);
+    let mut x = writer.limit.saturating_sub(markers_w as u16);
     if x > writer.x {
         for (text, colors) in markers {
             writer.window.write_str_styled(y, x, &text, colors.into())?;
@@ -234,16 +351,41 @@ fn draw_row(window: &mut dyn Window, style: &UiStyle, draw: RowDraw<'_>) -> minu
     Ok(())
 }
 
-/// Writes left to right, clipping at the row's right edge.
+/// Writes left to right, clipping at the row's right edge. Cells under a
+/// visual selection keep their colour on the selection's background.
 struct RowWriter<'a> {
     window: &'a mut dyn Window,
     y: u16,
     x: u16,
     limit: u16,
+    /// Column of the text's first cell.
+    origin: u16,
+    selection: Option<(usize, usize)>,
+    selection_bg: Color,
 }
 
 impl RowWriter<'_> {
     fn write(&mut self, text: &str, colors: TextStyle) -> minui::Result<()> {
+        let Some((from, to)) = self.selection else {
+            return self.write_plain(text, colors);
+        };
+        let selected = TextStyle {
+            bg: self.selection_bg,
+            ..colors
+        };
+        for character in text.chars() {
+            let cell = (self.x - self.origin) as usize;
+            let style = if (from..to).contains(&cell) {
+                selected
+            } else {
+                colors
+            };
+            self.write_plain(&character.to_string(), style)?;
+        }
+        Ok(())
+    }
+
+    fn write_plain(&mut self, text: &str, colors: TextStyle) -> minui::Result<()> {
         let room = self.limit.saturating_sub(self.x) as usize;
         if room == 0 {
             return Ok(());

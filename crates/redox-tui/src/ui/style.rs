@@ -373,10 +373,12 @@ impl Default for ExplorerStyle {
     }
 }
 
-/// The docked project tree. Entry text reuses the `explorer.*` roles.
+/// The docked project tree. `text.bg` is the sidebar's surface.
 #[derive(Debug, Clone, Copy)]
 pub struct SidebarStyle {
     pub title: TextStyle,
+    pub text: TextStyle,
+    pub hidden: TextStyle,
     pub guide: TextStyle,
     pub selected: TextStyle,
     pub current: TextStyle,
@@ -385,12 +387,18 @@ pub struct SidebarStyle {
 
 impl SidebarStyle {
     pub fn from_theme(theme: BaseTheme) -> Self {
+        let muted = dim_foreground_color(theme.white, theme.light_gray, 0.5);
         Self {
-            title: TextStyle::new(theme.light_gray, theme.bg).bold(),
-            guide: TextStyle::new(theme.mid_gray, theme.bg),
-            selected: TextStyle::new(Color::Transparent, theme.scope),
-            current: TextStyle::new(theme.purple, theme.bg).bold(),
-            border: TextStyle::new(theme.light_gray, theme.bg),
+            title: TextStyle::new(muted, theme.black).bold(),
+            text: TextStyle::new(theme.light_gray, theme.black),
+            hidden: TextStyle::new(
+                dim_foreground_color(theme.light_gray, theme.black, 0.4),
+                theme.black,
+            ),
+            guide: TextStyle::new(theme.mid_gray, theme.black),
+            selected: TextStyle::new(theme.white, theme.mid_gray),
+            current: TextStyle::new(theme.white, theme.dark_gray),
+            border: TextStyle::new(theme.mid_gray, theme.black),
         }
     }
 }
@@ -1299,6 +1307,8 @@ impl UiStyle {
             ("explorer.executable", &mut self.explorer.executable),
             ("explorer.hidden", &mut self.explorer.hidden),
             ("sidebar.title", &mut self.sidebar.title),
+            ("sidebar.text", &mut self.sidebar.text),
+            ("sidebar.hidden", &mut self.sidebar.hidden),
             ("sidebar.guide", &mut self.sidebar.guide),
             ("sidebar.selected", &mut self.sidebar.selected),
             ("sidebar.current", &mut self.sidebar.current),
