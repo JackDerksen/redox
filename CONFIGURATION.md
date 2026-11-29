@@ -513,8 +513,9 @@ empty buffer. `:sidebar` toggles it in either style. With `style = "sidebar"`,
 it already has focus. `Ctrl-w h` from the leftmost split moves into a left
 sidebar and `Ctrl-w l` moves back; for a right sidebar, `Ctrl-w l` from the
 rightmost split moves in and `Ctrl-w h` moves back.
-Neither the editor nor the sidebar dims while the other has focus. The status
-line sits below the sidebar and runs the full width of the window.
+Neither the editor nor the sidebar dims while the other has focus; both dim
+behind popups and while the terminal has focus. The status line sits below the
+sidebar and runs the full width of the window.
 
 A left sidebar narrows the editor. Git signs and marks sit directly against
 its border, in place of the space that otherwise separates it from the line

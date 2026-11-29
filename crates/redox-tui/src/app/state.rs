@@ -1280,6 +1280,17 @@ impl EditorState {
         });
     }
 
+    /// The sidebar's dimming: it recedes behind popups and while the
+    /// terminal has focus, but not when an editor pane takes focus from it.
+    pub(crate) fn sidebar_dimming(&self, now: Instant) -> f32 {
+        let behind_terminal = if self.terminal.is_visible() {
+            1.0 - self.terminal_focus_dimming(now)
+        } else {
+            0.0
+        };
+        self.popup_background_dimming(now).max(behind_terminal)
+    }
+
     pub(crate) fn popup_background_dimming(&self, now: Instant) -> f32 {
         let target = if self.popup_background_dimmed {
             1.0

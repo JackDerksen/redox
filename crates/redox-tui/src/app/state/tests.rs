@@ -3717,6 +3717,8 @@ fn pane_focus_crossfades_and_reverses_from_current_brightness() {
             let midpoint = started + duration / 2;
             assert_eq!(state.pane_focus_dimming(active, midpoint), 0.5);
             assert_eq!(state.terminal_focus_dimming(midpoint), 0.5);
+            // The sidebar recedes with the editor while the terminal has focus.
+            assert_eq!(state.sidebar_dimming(midpoint), 0.5);
             for pane in state.panes().iter().filter(|pane| pane.id != active) {
                 assert_eq!(state.pane_focus_dimming(pane.id, midpoint), 1.0);
             }
@@ -3729,6 +3731,10 @@ fn pane_focus_crossfades_and_reverses_from_current_brightness() {
             assert_eq!(
                 state.terminal_focus_dimming(expiry),
                 if focused { 0.0 } else { 1.0 }
+            );
+            assert_eq!(
+                state.sidebar_dimming(expiry),
+                if focused { 1.0 } else { 0.0 }
             );
         }
     }

@@ -181,8 +181,7 @@ pub(crate) fn draw_buffer_view(
         ));
     }
     if sidebar_width > 0 {
-        // The sidebar never recedes for focus, only behind popups.
-        let dimming = state.popup_background_dimming(Instant::now());
+        let dimming = state.sidebar_dimming(Instant::now());
         let sidebar_style = style.dimmed_by(style.dim_amount * dimming);
         // A right sidebar's body was drawn with the editor, under its popups;
         // only the rows beside the tab bar are left, unless nothing drew it.
@@ -504,7 +503,7 @@ pub(crate) fn draw_sidebar_overlay(
     if overlay.width > vw {
         return Ok(());
     }
-    let dimming = state.popup_background_dimming(Instant::now());
+    let dimming = state.sidebar_dimming(Instant::now());
     let sidebar_style = style.dimmed_by(style.dim_amount * dimming);
     let visible = overlay.height.saturating_sub(overlay.skip_rows).min(vh);
     let mut sidebar = PartialWindow {
