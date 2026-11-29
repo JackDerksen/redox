@@ -85,16 +85,45 @@ to the current directory:
 
 ~/.local/state/redox/
 ├── installed-tools.json
-├── pinned-files.json
 ├── update-check.json
 ├── logs/                # Created only when logging is enabled
 │   ├── recent/          # One bounded JSON Lines file per editor session
 │   └── reports/         # Preserved notes and history, never rotated
 ├── undo-history/
-├── sessions/            # Open files and cursor positions, grouped by launch directory
+├── projects/            # Project state for directories outside any project
+├── pinned-files.json    # Older global pinboard, read once per new project
+├── sessions/            # Older sessions, read until a project saves its own
 └── legacy/
     └── lsp.json
 ```
+
+### Project state
+
+State that belongs to one project lives in a `.redox` directory at the
+project's root, like `.vscode` or `.idea`:
+
+```text
+my-project/.redox/
+├── .gitignore           # Written when Redox creates the directory
+├── tabs.json            # Pinned tabs, in order
+├── pinboard.json        # Pinboard slots
+└── session.json         # Open files and cursors, for the dashboard's restore
+```
+
+The project root is the nearest directory above the launch directory, or the
+directory given to `redox <dir>`, that has a `.redox` directory, otherwise the
+nearest git repository. Outside any project, Redox keeps the same files in
+`projects/` under its state directory, keyed by the launch directory, so it
+never adds `.redox` to a folder that is not a project.
+
+When Redox creates `.redox`, it adds a `.gitignore` that makes git ignore the
+whole directory, since its contents are personal. Delete that file to commit
+what is inside; Redox does not write it again for an existing directory.
+
+A project without a pinboard yet starts from the files on the older global
+pinboard that lie inside it, and the dashboard restores an older session for
+the launch directory until the project has saved its own. Neither older file
+is changed.
 
 On startup, Redox moves older `installed_lsps.json`, `pinned_files.txt`,
 `undo-tree/`, and `lsp.json` entries out of the configuration directory. Files
@@ -560,6 +589,11 @@ changes. Clicking the pin asks to unpin the tab, which brings back its `×`.
 Closing a pinned tab with `:bd` or a middle click also asks first. Press `y` to
 go ahead, or any other key to leave the tab as it is. `:bd!` closes it without
 asking.
+
+Pinned tabs are saved with the [project state](#project-state). The next launch
+in that project reopens them, pinned, behind the file you opened. Nothing is
+written until you pin a tab. Closing or unpinning a tab removes it from the
+saved list.
 
 While the bar is enabled, `:bn` and `:bp` move through the tabs in order. Bind
 them to keys if you want shortcuts, for example:

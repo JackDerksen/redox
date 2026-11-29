@@ -420,6 +420,8 @@ pub struct EditorState {
     sidebar: sidebar::SidebarState,
     pub(crate) tabline: crate::config::TablineConfig,
     tabs: tabline::TabState,
+    /// Where pinned tabs, the pinboard, and the session are kept, once known.
+    project: Option<crate::project::Project>,
     undo_tree: Option<UndoTreeState>,
     undo_tree_width: Option<SplitSize>,
     finder: Option<FinderState>,
@@ -520,6 +522,7 @@ impl EditorState {
             sidebar: sidebar::SidebarState::default(),
             tabline: crate::config::TablineConfig::default(),
             tabs: tabline::TabState::default(),
+            project: None,
             undo_tree: None,
             undo_tree_width: None,
             finder: None,

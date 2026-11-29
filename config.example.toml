@@ -71,7 +71,8 @@ sidebar_open_on_start = false # Only with style = "sidebar"
 sidebar_follow_current_file = true # Reveal and select the file shown in the editor
 
 # A tab per open file above the editor. :bn and :bp follow tab order while enabled;
-# :tab N jumps to a tab, :tab pin pins the current one, and the mouse drags tabs.
+# :tab N jumps to a tab, :tab pin pins the current one (saved in the project's
+# .redox/), and the mouse drags tabs.
 [tabline]
 enabled = false
 hide_single_buffer = false # Show the bar only once two or more files are open

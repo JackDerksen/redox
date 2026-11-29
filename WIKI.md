@@ -33,7 +33,7 @@ directly, or move with `j`/`k` and press `Enter`:
 
 | Key | Action |
 | --- | --- |
-| `r` | Restore the previous session for the current directory. |
+| `r` | Restore the previous session for the current project. |
 | `f` | Open Finder. |
 | `e` | Open the file explorer. |
 | `n` | Create an empty, unnamed file. |
@@ -44,9 +44,10 @@ Use `:dashboard` to reopen it while editing. Open buffers and unsaved edits are
 preserved; `Escape` returns to the previous buffer.
 
 Sessions remember saved files, their cursor positions, and the active file when
-Redox exits. They live under the Redox state directory in `sessions/`. Exiting
-an empty dashboard leaves the previous session intact. Unsaved contents and
-split layouts are not restored.
+Redox exits. Each project keeps its own, in `.redox/session.json` (see
+[project state](CONFIGURATION.md#project-state)). Exiting an empty dashboard
+leaves the previous session intact. Unsaved contents and split layouts are not
+restored.
 
 Name a new buffer on its first write, for example `:w file.rs`. The extension
 selects syntax highlighting and the existing formatting tools. A failed write
@@ -103,7 +104,7 @@ line.
 | `:b <name/number>` / `:buffer <name/number>` | Show an existing buffer in the current pane using its ID from `:ls`, filename, full path, or unique partial name. Switching preserves unsaved edits. |
 | `:bd [name/number]` / `:bdelete [name/number]` | Delete the current or specified buffer from the session and close its panes. The last pane switches to another buffer or a blank buffer. Files on disk are kept; unsaved buffers require `:bd!` to discard changes. |
 | `:tab <number>` | With the tab bar enabled, switch to the tab at that position, counting from 1. |
-| `:tab pin` | Pin the current tab to the start of the tab bar, or unpin it. Closing a pinned tab asks for `y` first; `:bd!` closes it without asking. |
+| `:tab pin` | Pin the current tab to the start of the tab bar, or unpin it. Pins are saved with the project and reopen with it. Closing a pinned tab asks for `y` first; `:bd!` closes it without asking. |
 | `:sidebar` | Toggle the sidebar file tree. |
 | `:enew` / `:ene` | Open a new unnamed buffer in the current pane, keeping the previous buffer and its unsaved edits. |
 | `:ls` | List one row per buffer: `>` marks the current buffer, `[1,2]` lists its panes, `[hidden]` marks a hidden buffer, `+` marks unsaved edits, and `!` marks changes on disk. A fullscreen icon (or `^`) marks the zoomed pane; the other panes are minimised. File-type icons appear when icons are enabled. |
@@ -285,6 +286,8 @@ Finder controls:
 | `ctrl+shift+p` | Pin the selected finder entry. |
 | `ctrl+1` ... `ctrl+5` | Open a pinned file slot. |
 | `Escape` / `ctrl+c` | Close the finder. |
+
+Each project has its own pinboard, saved in its `.redox/pinboard.json`.
 
 Pinboard controls:
 

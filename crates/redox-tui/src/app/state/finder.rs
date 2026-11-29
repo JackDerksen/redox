@@ -443,6 +443,24 @@ impl PinnedFilesState {
         }
     }
 
+    /// The pinboard kept for `project`. A project without one yet starts
+    /// from the global pinboard's files that lie inside it.
+    pub(super) fn load_for_project(project: &crate::project::Project) -> Self {
+        let storage_path = project.pinboard_path();
+        let slots = match fs::read_to_string(&storage_path) {
+            Ok(contents) => parse_pinned_files(&contents),
+            Err(_) => Self::load()
+                .slots
+                .into_iter()
+                .map(|path| path.filter(|path| path.starts_with(project.root())))
+                .collect(),
+        };
+        Self {
+            slots,
+            storage_path,
+        }
+    }
+
     #[cfg(test)]
     fn occupied_paths(&self) -> Vec<PathBuf> {
         self.slots.iter().flatten().cloned().collect()
@@ -550,10 +568,6 @@ impl PinnedFilesState {
     }
 
     pub(super) fn save(&self) -> std::io::Result<()> {
-        if let Some(parent) = self.storage_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-
         let output = self
             .slots
             .iter()
@@ -561,9 +575,7 @@ impl PinnedFilesState {
             .map(|path| path.as_ref().map(|path| path.display().to_string()))
             .collect::<Vec<Option<String>>>();
         let output = serde_json::to_vec(&output)?;
-        let temp_path = self.storage_path.with_extension("tmp");
-        fs::write(&temp_path, output)?;
-        fs::rename(temp_path, &self.storage_path)
+        crate::project::write_atomically(&self.storage_path, &output)
     }
 }
 

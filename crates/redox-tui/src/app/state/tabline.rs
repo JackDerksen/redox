@@ -205,7 +205,7 @@ impl EditorState {
         self.clear_status();
         match prompt {
             TabPrompt::Close => {
-                // Unpinned only while it closes.
+                // Unpinned only while it closes; closing forgets the saved pin.
                 self.tabs.pinned.remove(&id);
                 self.command_delete_buffer(&format!("#{}", id.get()), false);
                 if self.session.buffer(id).is_some() {
@@ -245,14 +245,66 @@ impl EditorState {
         } else {
             self.tabs.pinned.remove(&id);
         }
+        self.save_pinned_tabs();
         self.request_redraw();
         Some(label)
+    }
+
+    /// Keeps per-project state for `project` from now on: its pinboard, its
+    /// session, and its pinned tabs, which reopen behind the current buffer.
+    pub(crate) fn attach_project(&mut self, project: crate::project::Project) {
+        self.pinned_files = super::finder::PinnedFilesState::load_for_project(&project);
+        let saved = match project.load_pinned_tabs() {
+            Ok(saved) => saved,
+            Err(error) => {
+                self.set_status(format!("could not read pinned tabs: {error}"));
+                Vec::new()
+            }
+        };
+        self.project = Some(project);
+        if !self.tabline.enabled || saved.is_empty() {
+            return;
+        }
+        let previous = self.session.active_id();
+        let mut pinned = Vec::new();
+        for path in saved.iter().filter(|path| path.is_file()) {
+            if let Ok(id) = self.session.open_file(path) {
+                self.ensure_buffer_analysis(id);
+                pinned.push(id);
+            }
+        }
+        let _ = self.session.activate(previous);
+        self.sync_active_pane_view();
+        self.tabs.pinned.extend(pinned.iter().copied());
+        self.tabs.order = pinned;
+        if self.tabs.pinned.len() < saved.len() {
+            // Drop pins for files that are gone.
+            self.save_pinned_tabs();
+        }
+    }
+
+    /// Writes the pinned tabs, in order, for the project.
+    fn save_pinned_tabs(&mut self) {
+        let Some(project) = self.project.clone() else {
+            return;
+        };
+        let pinned: Vec<PathBuf> = self
+            .tab_entries()
+            .into_iter()
+            .filter(|tab| tab.pinned)
+            .filter_map(|tab| tab.path)
+            .collect();
+        if let Err(error) = project.save_pinned_tabs(&pinned) {
+            self.set_status(format!("could not save pinned tabs: {error}"));
+        }
     }
 
     /// Drops a closed buffer's pin and place in the order.
     pub(super) fn forget_closed_tab(&mut self, id: BufferId) {
         self.tabs.order.retain(|other| *other != id);
-        self.tabs.pinned.remove(&id);
+        if self.tabs.pinned.remove(&id) {
+            self.save_pinned_tabs();
+        }
     }
 
     /// The first tab to draw when the bar was scrolled by hand.
@@ -316,6 +368,9 @@ impl EditorState {
         order.insert(target, id);
         if target != from {
             self.tabs.order = order;
+            if pinned {
+                self.save_pinned_tabs();
+            }
             self.request_redraw();
         }
     }

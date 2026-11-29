@@ -8,6 +8,7 @@ mod indentation;
 mod input;
 mod launch;
 mod mode;
+mod project;
 mod storage;
 mod terminal;
 #[cfg(test)]
@@ -69,6 +70,11 @@ pub fn run() -> anyhow::Result<()> {
         Duration::from_millis(config.which_key.delay_ms),
     );
     state.configure_command_completions(config.theme_names());
+    let project_start = launch_explorer_dir
+        .clone()
+        .unwrap_or_else(|| state.session.launch_dir().to_path_buf());
+    let project_start = std::fs::canonicalize(&project_start).unwrap_or(project_start);
+    state.attach_project(project::Project::locate(&project_start));
     let sidebar_layout = config.explorer.style == config::ExplorerLayout::Sidebar;
     if let Some(dir_path) = launch_explorer_dir {
         if sidebar_layout {
@@ -114,6 +120,6 @@ pub fn run() -> anyhow::Result<()> {
         }
     }
     state.log_event("session_end", serde_json::Value::Null);
-    state.save_previous_session(&storage::session_path(state.session.launch_dir()))?;
+    state.save_previous_session(&state.previous_session_path())?;
     Ok(())
 }

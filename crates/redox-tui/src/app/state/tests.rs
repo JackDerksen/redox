@@ -785,6 +785,46 @@ fn pinned_files_save_as_json_array_atomically() {
 }
 
 #[test]
+fn projects_keep_their_own_pinboard_seeded_from_the_global_one() {
+    with_isolated_launch_env("pinned_files_per_project", |root| {
+        let project_root = fs::canonicalize(&root).unwrap().join("project");
+        fs::create_dir_all(project_root.join(".git")).unwrap();
+        let inside = project_root.join("inside.txt");
+        let outside = fs::canonicalize(&root).unwrap().join("outside.txt");
+        for path in [&inside, &outside] {
+            fs::write(path, "alpha\n").unwrap();
+        }
+        let global = root.join("state").join("redox").join("pinned-files.json");
+        fs::create_dir_all(global.parent().unwrap()).unwrap();
+        let global_pins = serde_json::json!([outside, inside, null, null, null]).to_string();
+        fs::write(&global, &global_pins).unwrap();
+
+        // The project starts from the global pins inside it.
+        let session = EditorSession::open_initial_file(&inside).unwrap();
+        let mut state = EditorState::new(session);
+        let project = crate::project::Project::locate(&project_root);
+        state.attach_project(project.clone());
+        assert_eq!(
+            state.pin_slots_for_test(),
+            vec![None, Some(inside.clone()), None, None, None]
+        );
+
+        // Changes go to the project; the global pinboard stays as it was.
+        state.apply_input(InputAction::QuickPinCurrentFile, 80, 24);
+        state.apply_input(InputAction::AssignPinSlot { slot: 3 }, 80, 24);
+        assert_eq!(fs::read_to_string(&global).unwrap(), global_pins);
+        let saved = fs::read_to_string(project_root.join(".redox/pinboard.json")).unwrap();
+        let slots: Vec<Option<PathBuf>> = serde_json::from_str(&saved).unwrap();
+        assert_eq!(slots, vec![None, None, None, Some(inside.clone()), None]);
+
+        let session = EditorSession::open_initial_file(&inside).unwrap();
+        let mut reloaded = EditorState::new(session);
+        reloaded.attach_project(project);
+        assert_eq!(reloaded.pin_slots_for_test(), slots);
+    });
+}
+
+#[test]
 fn pinned_files_load_legacy_format_without_trimming_paths() {
     with_isolated_launch_env("pinned_files_legacy_trailing_space", |root| {
         let file_path = root.join("trail   ");

@@ -412,3 +412,48 @@ fn mouse_scrolls_and_drags_tabs() {
             .contains("long_file_name_4")
     );
 }
+
+#[test]
+fn pinned_tabs_persist_in_the_project() {
+    let _lock = lock();
+    let directory = project();
+    let root = fs::canonicalize(directory.path()).unwrap();
+    let state_file = root.join(".redox/tabs.json");
+    let project = crate::project::Project::in_tree(root.clone());
+    let mut state = tabbed_state(&root, "README.md");
+    state.attach_project(project.clone());
+    for file in ["src/main.rs", "src/app/mod.rs"] {
+        open(&mut state, &root, file);
+    }
+    // Nothing is written before the first pin.
+    assert!(!root.join(".redox").exists());
+    keys(&mut state, ":tab pin\n:tab 3\n:tab pin\n");
+    assert_eq!(labels(&state), ["mod.rs", "main.rs", "README.md"]);
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&state_file).unwrap()).unwrap();
+    assert_eq!(
+        saved["pinned"],
+        serde_json::json!(["src/app/mod.rs", "src/main.rs"])
+    );
+    // The new `.redox` keeps itself out of git, and the session goes there too.
+    assert!(root.join(".redox/.gitignore").exists());
+    assert_eq!(
+        state.previous_session_path(),
+        root.join(".redox/session.json")
+    );
+
+    // The next launch in the project reopens them, pinned, behind the file.
+    let mut next = tabbed_state(&root, "README.md");
+    next.attach_project(project);
+    assert_eq!(labels(&next), ["mod.rs", "main.rs", "README.md"]);
+    assert_eq!(active_file_name(&next), "README.md");
+    keys(&mut next, ":tab 2\n");
+    assert_eq!(active_file_name(&next), "main.rs");
+
+    // Closing a pinned tab forgets its pin; unpinning does too.
+    keys(&mut next, ":bd\ny");
+    keys(&mut next, ":tab 1\n:tab pin\n");
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&state_file).unwrap()).unwrap();
+    assert_eq!(saved["pinned"], serde_json::json!([]));
+}
