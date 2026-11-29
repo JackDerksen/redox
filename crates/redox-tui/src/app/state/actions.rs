@@ -490,6 +490,9 @@ impl EditorState {
                 self.sidebar_go_parent();
             }
             InputAction::SurfaceGoParent => self.surface_go_parent(),
+            InputAction::ConfirmExplorerDelete if self.tab_prompt_is_pending() => {
+                self.confirm_tab_prompt();
+            }
             InputAction::ConfirmExplorerDelete if self.sidebar_delete_confirmation_is_pending() => {
                 self.write_sidebar_tree(true);
             }

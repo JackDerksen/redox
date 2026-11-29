@@ -128,6 +128,16 @@ pub(crate) fn handle_editor_event_inner(
         }
         return !state.should_quit;
     }
+    // Terminals with enhanced keyboard reporting send `y` as a key with
+    // modifiers, so compare the key itself rather than the event's form.
+    if state.tab_prompt_is_pending()
+        && !crate::input::is_mouse_event(&event)
+        && !matches!(event, Event::Resize { .. } | Event::Frame | Event::CapsLock)
+        && crate::input::macro_key_label(&event) != "y"
+    {
+        // Only `y` closes a pinned tab; any other key keeps it.
+        state.cancel_tab_prompt();
+    }
     if state.sidebar_takes_event(&event) {
         // Keys edit the tree's own buffer, which is active only while they run.
         let entered = state.enter_sidebar_buffer();

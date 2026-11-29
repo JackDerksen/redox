@@ -419,6 +419,7 @@ pub struct EditorState {
     explorer: Option<ExplorerState>,
     sidebar: sidebar::SidebarState,
     pub(crate) tabline: crate::config::TablineConfig,
+    tabs: tabline::TabState,
     undo_tree: Option<UndoTreeState>,
     undo_tree_width: Option<SplitSize>,
     finder: Option<FinderState>,
@@ -518,6 +519,7 @@ impl EditorState {
             explorer: None,
             sidebar: sidebar::SidebarState::default(),
             tabline: crate::config::TablineConfig::default(),
+            tabs: tabline::TabState::default(),
             undo_tree: None,
             undo_tree_width: None,
             finder: None,
@@ -1318,8 +1320,9 @@ impl EditorState {
         self.pending_system_clipboard.take()
     }
 
+    /// `y` confirms a pending deletion, or closing a pinned tab.
     pub fn has_pending_explorer_delete_confirmation(&self) -> bool {
-        self.explorer_delete_confirmation_token.is_some()
+        self.explorer_delete_confirmation_token.is_some() || self.tab_prompt_is_pending()
     }
 
     pub fn one_shot_highlight(&self) -> Option<OneShotHighlight> {

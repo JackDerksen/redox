@@ -542,13 +542,24 @@ hide_single_buffer = false
 
 | Option | Default | Behaviour |
 | --- | --- | --- |
-| `enabled` | `false` | Show a tab per open file above the editor, in the order the files were opened. |
+| `enabled` | `false` | Show a tab per open file above the editor: pinned tabs first, then the rest in the order the files were opened, unless moved. |
 | `hide_single_buffer` | `false` | Hide the bar until at least two files are open. |
 
 Each tab shows the file name (with enough parent directories to tell apart files
 that share a name), its error or warning count, and `●` when it has unsaved
-changes or `×` otherwise. The active tab is marked with `▎`. When the tabs do not
-fit, the bar scrolls to keep the active tab visible and shows `‹` or `›`.
+changes or `×` otherwise. The active tab is marked with `▎` and its name is
+italic (unless `text_formatting = false`); only its `●` takes the
+`tabline.modified` colour, and inactive tabs keep theirs grey. When the tabs do
+not fit, the bar follows the active tab and shows `‹` or `›`.
+
+Tabs follow the order the files were opened in until you move them. `:tab N`
+switches to the Nth tab, counting from 1. `:tab pin` pins the current tab, or
+unpins it: pinned tabs stay at the start of the bar, with a pin in place of `×`
+(`▪` without icons). With icons, the pin carries its own dot for unsaved
+changes. Clicking the pin asks to unpin the tab, which brings back its `×`.
+Closing a pinned tab with `:bd` or a middle click also asks first. Press `y` to
+go ahead, or any other key to leave the tab as it is. `:bd!` closes it without
+asking.
 
 While the bar is enabled, `:bn` and `:bp` move through the tabs in order. Bind
 them to keys if you want shortcuts, for example:
@@ -568,7 +579,10 @@ desc = "Previous tab"
 ```
 
 With `mouse = true`, click a tab to switch to it, and click its `×` or
-middle-click it to close it. Closing a tab with unsaved changes is refused, as
+middle-click it to close it. Drag a tab to move it; pinned tabs move among
+pinned tabs, and the rest after them. Scroll over the bar, vertically or
+horizontally, to bring other tabs into view without switching; switching tabs
+brings the active tab back. Closing a tab with unsaved changes is refused, as
 with `:bd`. Zen mode hides both the tab bar and the sidebar.
 
 ## Popup sizes

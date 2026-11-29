@@ -306,6 +306,20 @@ impl EditorState {
         if !self.mouse.enabled || !crate::input::is_mouse_event(event) {
             return false;
         }
+        if let Some(id) = self.tab_drag() {
+            // A tab drag follows the pointer anywhere until the button is released.
+            match *event {
+                Event::MouseDrag { x, .. } => {
+                    self.drag_tab_to(id, x);
+                    return true;
+                }
+                Event::MouseRelease { .. } => {
+                    self.end_tab_drag();
+                    return true;
+                }
+                _ => self.end_tab_drag(),
+            }
+        }
         if self.mouse.drag.is_some()
             || self.mouse.resize_drag.is_some()
             || self
@@ -374,10 +388,15 @@ impl EditorState {
                         self.apply_input(InputAction::SetMode(EditorMode::Normal), width, height);
                     }
                     match button {
+                        // A pin sits where `×` would; clicking it offers to unpin.
+                        MouseButton::Left if on_close && self.tab_is_pinned(hit.id) => {
+                            self.request_tab_unpin(hit.id);
+                        }
                         MouseButton::Left if on_close => self.close_tab(hit.id),
                         MouseButton::Left => {
                             self.unfocus_sidebar();
                             self.switch_to_tab(hit.id);
+                            self.begin_tab_drag(hit.id);
                         }
                         MouseButton::Middle => self.close_tab(hit.id),
                         _ => {}
@@ -388,10 +407,66 @@ impl EditorState {
                 let distance = self.mouse.scroll_distance(false, delta);
                 self.scroll_sidebar(distance);
             }
+            Event::MouseScroll { delta, .. } | Event::MouseScrollHorizontal { delta, .. }
+                if tabline.is_some() =>
+            {
+                let horizontal = matches!(event, Event::MouseScrollHorizontal { .. });
+                let distance = self.mouse.scroll_distance(horizontal, delta);
+                self.scroll_tabs_from_bar(distance.signum());
+            }
             _ => {}
         }
         self.request_redraw();
         true
+    }
+
+    /// Scrolls the tab bar one tab from the first one drawn last frame.
+    fn scroll_tabs_from_bar(&mut self, tabs: isize) {
+        let Some(first_id) = self
+            .mouse
+            .chrome
+            .tabline
+            .as_ref()
+            .and_then(|(_, hits)| hits.first())
+            .map(|hit| hit.id)
+        else {
+            return;
+        };
+        let first = self
+            .tab_entries()
+            .iter()
+            .position(|tab| tab.id == first_id)
+            .unwrap_or(0);
+        self.scroll_tabs(first, tabs);
+    }
+
+    /// Moves the dragged tab to where the pointer is, between the centres of
+    /// the tabs drawn last frame.
+    fn drag_tab_to(&mut self, id: redox_core::BufferId, x: u16) {
+        let Some((area, hits)) = self.mouse.chrome.tabline.as_ref() else {
+            return;
+        };
+        let local = x.saturating_sub(area.x);
+        let others: Vec<_> = hits.iter().filter(|hit| hit.id != id).collect();
+        let passed = others
+            .iter()
+            .filter(|hit| hit.x + hit.width / 2 < local)
+            .count();
+        let before = match others.get(passed) {
+            Some(hit) => Some(hit.id),
+            // Past the last tab drawn: before whatever follows it, if anything.
+            None => others.last().and_then(|last| {
+                let order: Vec<_> = self
+                    .tab_entries()
+                    .into_iter()
+                    .map(|tab| tab.id)
+                    .filter(|other| *other != id)
+                    .collect();
+                let after = order.iter().position(|other| *other == last.id)? + 1;
+                order.get(after).copied()
+            }),
+        };
+        self.move_tab(id, before);
     }
 
     /// Shifts a pointer event into editor-area rows, below the tab bar.

@@ -205,6 +205,16 @@ const COMMANDS: &[CommandDefinition] = &[
         run: |state, _| state.command_open_explorer(),
     },
     CommandDefinition {
+        names: &["tab"],
+        editor_context: |_, _| false,
+        run: |state, argument| state.command_tab(argument),
+    },
+    CommandDefinition {
+        names: &["tab pin"],
+        editor_context: |_, _| false,
+        run: |state, _| state.command_toggle_tab_pin(),
+    },
+    CommandDefinition {
         names: &["sidebar"],
         editor_context: |_, _| true,
         run: |state, argument| {
@@ -926,6 +936,10 @@ impl EditorState {
             self.set_status("buffer has unsaved changes; write it or use :bd! to discard them");
             return;
         }
+        if self.tab_is_pinned(id) && !force {
+            self.request_tab_close(id);
+            return;
+        }
         if argument.is_empty() && self.active_buffer_is_surface() {
             self.close_active_surface_buffer_without_quit();
             return;
@@ -979,6 +993,7 @@ impl EditorState {
         }
         let _ = self.activate_pane(focused);
         if self.session.close_buffer(id) {
+            self.forget_closed_tab(id);
             self.close_lsp_document(id);
             self.views.remove(&id);
             self.undo_history_load_attempted.remove(&id);

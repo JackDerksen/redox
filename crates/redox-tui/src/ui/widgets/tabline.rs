@@ -13,6 +13,10 @@ use crate::ui::widgets::popup::clip_text_to_cells;
 const ACTIVE_INDICATOR: &str = "▎";
 const MODIFIED_MARKER: &str = "●";
 const CLOSE_MARKER: &str = "×";
+const PIN_ICON: &str = "\u{eba0}";
+/// The pin with an unsaved-changes dot.
+const PIN_DIRTY_ICON: &str = "\u{ebb2}";
+const PIN_FALLBACK: &str = "▪";
 const OVERFLOW_LEFT: &str = "‹ ";
 const OVERFLOW_RIGHT: &str = " ›";
 /// Longest label drawn before clipping, so one long name cannot fill the bar.
@@ -39,11 +43,14 @@ struct TabLayout {
     close_offset: u16,
 }
 
-/// Draws `tabs` across the first row of `window` and returns their click targets.
+/// Draws `tabs` across the first row of `window` and returns their click
+/// targets. `scroll` is the first tab to show when the bar was scrolled by hand;
+/// otherwise the bar follows the active tab.
 pub(crate) fn draw_tabline(
     tabs: &[TabEntry],
     style: &UiStyle,
     window: &mut dyn Window,
+    scroll: Option<usize>,
 ) -> minui::Result<Vec<TabHit>> {
     let (width, height) = window.get_size();
     if width == 0 || height == 0 {
@@ -61,7 +68,10 @@ pub(crate) fn draw_tabline(
         .map(|(index, tab)| layout_tab(index, tab, style))
         .collect();
     let active = tabs.iter().position(|tab| tab.active).unwrap_or(0);
-    let (first, last) = visible_range(&layouts, active, width);
+    let (first, last) = match scroll {
+        Some(first) => scrolled_range(&layouts, first, width),
+        None => visible_range(&layouts, active, width),
+    };
 
     let mut hits = Vec::new();
     let mut x = 0u16;
@@ -183,19 +193,26 @@ fn layout_tab(entry_index: usize, tab: &TabEntry, style: &UiStyle) -> TabLayout 
         colors: plain,
     });
     let close_offset: u16 = parts.iter().map(|part| text_width(&part.text) as u16).sum();
-    parts.push(if tab.dirty {
-        TabPart {
-            text: MODIFIED_MARKER.to_string(),
-            colors: over(TextStyle {
-                bg: Color::Transparent,
-                ..style.tabline.modified
-            }),
-        }
+    // Only the active tab's dot takes the accent; the rest stay grey.
+    let dirty_colors = if tab.active {
+        over(TextStyle {
+            bg: Color::Transparent,
+            ..style.tabline.modified
+        })
     } else {
-        TabPart {
-            text: CLOSE_MARKER.to_string(),
-            colors: plain,
-        }
+        plain
+    };
+    // A pin takes the close button's place, with the unsaved dot built in.
+    let (marker, colors) = match (tab.pinned, tab.dirty, style.icons_enabled) {
+        (true, true, true) => (PIN_DIRTY_ICON, dirty_colors),
+        (true, false, true) => (PIN_ICON, plain),
+        (true, false, false) => (PIN_FALLBACK, plain),
+        (_, true, _) => (MODIFIED_MARKER, dirty_colors),
+        (false, false, _) => (CLOSE_MARKER, plain),
+    };
+    parts.push(TabPart {
+        text: marker.to_string(),
+        colors,
     });
     parts.push(TabPart {
         text: " ".to_string(),
@@ -210,21 +227,38 @@ fn layout_tab(entry_index: usize, tab: &TabEntry, style: &UiStyle) -> TabLayout 
     }
 }
 
+/// The tabs to draw from `first`, after scrolling by hand. The bar never
+/// scrolls past the point where the last tab comes into view.
+fn scrolled_range(layouts: &[TabLayout], first: usize, width: u16) -> (usize, usize) {
+    let fits = |first: usize, last: usize| range_fits(layouts, first, last, width);
+    let mut first = first.min(layouts.len().saturating_sub(1));
+    while first > 0 && fits(first - 1, layouts.len()) {
+        first -= 1;
+    }
+    let mut last = first + 1;
+    while last < layouts.len() && fits(first, last + 1) {
+        last += 1;
+    }
+    (first, last.min(layouts.len()))
+}
+
+fn range_fits(layouts: &[TabLayout], first: usize, last: usize, width: u16) -> bool {
+    let markers = text_width(OVERFLOW_LEFT) as u16 + text_width(OVERFLOW_RIGHT) as u16;
+    let used: u16 = layouts[first..last]
+        .iter()
+        .map(|layout| layout.width)
+        .fold(0u16, u16::saturating_add);
+    let reserve = if first > 0 || last < layouts.len() {
+        markers
+    } else {
+        0
+    };
+    used.saturating_add(reserve) <= width
+}
+
 /// The tabs to draw so the active one is always visible.
 fn visible_range(layouts: &[TabLayout], active: usize, width: u16) -> (usize, usize) {
-    let markers = text_width(OVERFLOW_LEFT) as u16 + text_width(OVERFLOW_RIGHT) as u16;
-    let fits = |first: usize, last: usize| {
-        let used: u16 = layouts[first..last]
-            .iter()
-            .map(|layout| layout.width)
-            .fold(0u16, u16::saturating_add);
-        let reserve = if first > 0 || last < layouts.len() {
-            markers
-        } else {
-            0
-        };
-        used.saturating_add(reserve) <= width
-    };
+    let fits = |first: usize, last: usize| range_fits(layouts, first, last, width);
     let mut first = 0;
     while first < active && !fits(first, active + 1) {
         first += 1;

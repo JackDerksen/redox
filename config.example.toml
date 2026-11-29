@@ -70,7 +70,8 @@ sidebar_show_hidden = true # Dotfiles; press g. in the tree to toggle for the se
 sidebar_open_on_start = false # Only with style = "sidebar"
 sidebar_follow_current_file = true # Reveal and select the file shown in the editor
 
-# A tab per open file above the editor. :bn and :bp follow tab order while enabled.
+# A tab per open file above the editor. :bn and :bp follow tab order while enabled;
+# :tab N jumps to a tab, :tab pin pins the current one, and the mouse drags tabs.
 [tabline]
 enabled = false
 hide_single_buffer = false # Show the bar only once two or more files are open
@@ -274,7 +275,7 @@ punctuation_special = "#b4d4cf"
 "sidebar.current" = { fg = "#cdcdcd", bg = "#252530" }
 "sidebar.border" = { fg = "#333738", bg = "#1c1c24" }
 "tabline.fill" = { fg = "#878787", bg = "#1c1c24" }
-"tabline.active" = { fg = "#cdcdcd", bg = "#141415", bold = true }
+"tabline.active" = { fg = "#cdcdcd", bg = "#141415", bold = true, italic = true }
 "tabline.inactive" = { fg = "#878787", bg = "#1c1c24" }
 "tabline.indicator" = "#bb9dbd"
 "tabline.modified" = "#f3be7c"

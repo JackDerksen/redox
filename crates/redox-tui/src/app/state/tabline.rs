@@ -1,10 +1,12 @@
-//! The optional buffer tab bar: one tab per open file buffer, in opening order.
+//! The optional buffer tab bar: one tab per open file buffer, pinned tabs
+//! first, then in opening order unless reordered.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use redox_core::{BufferId, BufferKind};
 
-use super::EditorState;
+use super::{EditorState, StatusMessageStyle};
 
 /// Rows the tab bar occupies when shown.
 pub(crate) const TABLINE_HEIGHT_ROWS: u16 = 1;
@@ -15,14 +17,37 @@ pub(crate) struct TabEntry {
     pub(crate) label: String,
     pub(crate) path: Option<PathBuf>,
     pub(crate) active: bool,
+    pub(crate) pinned: bool,
     pub(crate) dirty: bool,
     pub(crate) errors: usize,
     pub(crate) warnings: usize,
 }
 
+/// Tab order, pins, and pointer state that outlive a frame.
+#[derive(Debug, Default)]
+pub(crate) struct TabState {
+    /// Tabs moved by hand, in their order. Tabs not listed follow, by opening order.
+    order: Vec<BufferId>,
+    pinned: HashSet<BufferId>,
+    /// The first tab shown after scrolling the bar, while the active tab is the
+    /// one that was active then.
+    scroll: Option<(BufferId, usize)>,
+    /// The tab being dragged to a new position.
+    drag: Option<BufferId>,
+    /// A pinned tab waiting for `y` before it closes or is unpinned.
+    prompt: Option<(BufferId, TabPrompt)>,
+}
+
+/// What `y` does to a pinned tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TabPrompt {
+    Close,
+    Unpin,
+}
+
 impl EditorState {
-    /// Open file buffers in the order they were opened. The empty startup buffer
-    /// behind the dashboard is left out.
+    /// Open file buffers: pinned tabs first, then the rest, each in opening
+    /// order unless moved. The empty startup buffer behind the dashboard is left out.
     pub(crate) fn tab_entries(&self) -> Vec<TabEntry> {
         let mut ids: Vec<BufferId> = self
             .session
@@ -36,7 +61,15 @@ impl EditorState {
             .collect();
         // Surfaces such as the explorer popup sit on top of a file; keep its tab lit.
         let active = ids.first().copied();
-        ids.sort();
+        ids.sort_by_key(|id| {
+            let moved = self.tabs.order.iter().position(|other| other == id);
+            (
+                !self.tabs.pinned.contains(id),
+                moved.is_none(),
+                moved.unwrap_or(0),
+                *id,
+            )
+        });
         let paths: Vec<Option<&Path>> = ids
             .iter()
             .map(|id| self.session.meta(*id).and_then(|meta| meta.path.as_deref()))
@@ -56,6 +89,7 @@ impl EditorState {
                     label,
                     path: meta.path.clone(),
                     active: Some(*id) == active,
+                    pinned: self.tabs.pinned.contains(id),
                     dirty: meta.dirty,
                     errors: diagnostics.errors,
                     warnings: diagnostics.warnings,
@@ -101,6 +135,189 @@ impl EditorState {
 
     pub(crate) fn close_tab(&mut self, id: BufferId) {
         self.command_delete_buffer(&format!("#{}", id.get()), false);
+    }
+
+    pub(super) fn tab_is_pinned(&self, id: BufferId) -> bool {
+        self.tabs.pinned.contains(&id)
+    }
+
+    /// `:tab N`: switches to the Nth tab, counting from 1.
+    pub(super) fn command_tab(&mut self, argument: &str) {
+        let tabs = self.tab_entries();
+        let Ok(number) = argument.trim().parse::<usize>() else {
+            self.set_status("usage: tab <number> or tab pin");
+            return;
+        };
+        match number.checked_sub(1).and_then(|index| tabs.get(index)) {
+            Some(tab) => {
+                let id = tab.id;
+                self.switch_to_tab(id);
+                self.input.reset_prefixes();
+            }
+            None if tabs.is_empty() => self.set_status("no tabs are open"),
+            None => self.set_status(format!("no tab {number}; {} open", tabs.len())),
+        }
+    }
+
+    /// Asks for `y` before closing a pinned tab, as before deleting files.
+    pub(super) fn request_tab_close(&mut self, id: BufferId) {
+        self.request_tab_prompt(id, TabPrompt::Close);
+    }
+
+    /// Asks for `y` before unpinning a tab, from a click on its pin.
+    pub(crate) fn request_tab_unpin(&mut self, id: BufferId) {
+        self.request_tab_prompt(id, TabPrompt::Unpin);
+    }
+
+    fn request_tab_prompt(&mut self, id: BufferId, prompt: TabPrompt) {
+        let label = self
+            .tab_entries()
+            .into_iter()
+            .find(|tab| tab.id == id)
+            .map_or_else(|| "this tab".to_string(), |tab| tab.label);
+        let question = match prompt {
+            TabPrompt::Close => "confirm closing pinned tab:",
+            TabPrompt::Unpin => "confirm unpinning tab:",
+        };
+        self.tabs.prompt = Some((id, prompt));
+        self.set_status_sticky_lines(vec![
+            (question.to_string(), StatusMessageStyle::Normal),
+            (format!(" {label}"), StatusMessageStyle::Normal),
+            ("press y".to_string(), StatusMessageStyle::Dim),
+        ]);
+    }
+
+    pub(crate) fn tab_prompt_is_pending(&self) -> bool {
+        self.tabs.prompt.is_some()
+    }
+
+    /// Any key but `y` leaves the pinned tab as it is.
+    pub(crate) fn cancel_tab_prompt(&mut self) {
+        if self.tabs.prompt.take().is_some() {
+            self.clear_status();
+        }
+    }
+
+    pub(super) fn confirm_tab_prompt(&mut self) {
+        let Some((id, prompt)) = self.tabs.prompt.take() else {
+            return;
+        };
+        self.clear_status();
+        match prompt {
+            TabPrompt::Close => {
+                // Unpinned only while it closes.
+                self.tabs.pinned.remove(&id);
+                self.command_delete_buffer(&format!("#{}", id.get()), false);
+                if self.session.buffer(id).is_some() {
+                    // It stayed open, for unsaved changes say, so it stays pinned.
+                    self.tabs.pinned.insert(id);
+                }
+            }
+            TabPrompt::Unpin => {
+                if let Some(label) = self.set_tab_pinned(id, false) {
+                    self.set_status(format!("unpinned {label}"));
+                }
+            }
+        }
+    }
+
+    /// `:tab pin`: pins the current tab to the start of the bar, or unpins it.
+    pub(super) fn command_toggle_tab_pin(&mut self) {
+        let Some(tab) = self.tab_entries().into_iter().find(|tab| tab.active) else {
+            self.set_status("no tab to pin");
+            return;
+        };
+        let pin = !tab.pinned;
+        if let Some(label) = self.set_tab_pinned(tab.id, pin) {
+            let verb = if pin { "pinned" } else { "unpinned" };
+            self.set_status(format!("{verb} {label}"));
+        }
+    }
+
+    /// Pins or unpins `id`, returning its label if it has a tab.
+    fn set_tab_pinned(&mut self, id: BufferId, pinned: bool) -> Option<String> {
+        let tabs = self.tab_entries();
+        let label = tabs.iter().find(|tab| tab.id == id)?.label.clone();
+        // Keep the visible order as the starting point for later moves.
+        self.tabs.order = tabs.iter().map(|tab| tab.id).collect();
+        if pinned {
+            self.tabs.pinned.insert(id);
+        } else {
+            self.tabs.pinned.remove(&id);
+        }
+        self.request_redraw();
+        Some(label)
+    }
+
+    /// Drops a closed buffer's pin and place in the order.
+    pub(super) fn forget_closed_tab(&mut self, id: BufferId) {
+        self.tabs.order.retain(|other| *other != id);
+        self.tabs.pinned.remove(&id);
+    }
+
+    /// The first tab to draw when the bar was scrolled by hand.
+    pub(crate) fn tab_scroll(&self) -> Option<usize> {
+        let (active, first) = self.tabs.scroll?;
+        (self.session.active_id() == active).then_some(first)
+    }
+
+    /// Scrolls the tab bar by `tabs`, starting from the first tab shown.
+    pub(crate) fn scroll_tabs(&mut self, first_shown: usize, tabs: isize) {
+        let count = self.tab_entries().len();
+        let first = first_shown
+            .saturating_add_signed(tabs)
+            .min(count.saturating_sub(1));
+        self.tabs.scroll = Some((self.session.active_id(), first));
+        self.request_redraw();
+    }
+
+    pub(crate) fn begin_tab_drag(&mut self, id: BufferId) {
+        self.tabs.drag = Some(id);
+    }
+
+    pub(crate) fn tab_drag(&self) -> Option<BufferId> {
+        self.tabs.drag
+    }
+
+    pub(crate) fn end_tab_drag(&mut self) {
+        self.tabs.drag = None;
+    }
+
+    /// Moves `id` to just before `before`, or to the end of its group when
+    /// `before` is `None`. Pinned tabs stay among pinned tabs, and the rest
+    /// after them.
+    pub(crate) fn move_tab(&mut self, id: BufferId, before: Option<BufferId>) {
+        let mut order: Vec<BufferId> = self.tab_entries().iter().map(|tab| tab.id).collect();
+        let Some(from) = order.iter().position(|other| *other == id) else {
+            return;
+        };
+        order.remove(from);
+        let pinned = self.tabs.pinned.contains(&id);
+        let group_start = if pinned {
+            0
+        } else {
+            order
+                .iter()
+                .take_while(|other| self.tabs.pinned.contains(other))
+                .count()
+        };
+        let group_end = if pinned {
+            order
+                .iter()
+                .take_while(|other| self.tabs.pinned.contains(other))
+                .count()
+        } else {
+            order.len()
+        };
+        let target = before
+            .and_then(|before| order.iter().position(|other| *other == before))
+            .unwrap_or(group_end)
+            .clamp(group_start, group_end);
+        order.insert(target, id);
+        if target != from {
+            self.tabs.order = order;
+            self.request_redraw();
+        }
     }
 
     /// `:bn` / `:bp` follow the visible tab order while the tab bar is enabled.

@@ -423,7 +423,7 @@ impl TablineStyle {
     pub fn from_theme(theme: BaseTheme) -> Self {
         Self {
             fill: TextStyle::new(theme.light_gray, theme.black),
-            active: TextStyle::new(theme.white, theme.bg).bold(),
+            active: TextStyle::new(theme.white, theme.bg).bold().italic(),
             inactive: TextStyle::new(theme.light_gray, theme.black),
             indicator: TextStyle::new(theme.purple, theme.bg),
             modified: TextStyle::new(theme.white, Color::Transparent),

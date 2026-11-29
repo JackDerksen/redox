@@ -51,6 +51,7 @@ fn keys(state: &mut EditorState, text: &str) {
     for character in text.chars() {
         let event = match character {
             '\n' => Event::Enter,
+            '\x1b' => Event::Escape,
             character => Event::Character(character),
         };
         handle_editor_event(state, &mut clipboard, event);
@@ -164,4 +165,250 @@ fn documented_tab_bindings_load_and_cycle() {
     assert_eq!(active_file_name(&state), "README.md");
     keys(&mut state, "[b");
     assert_eq!(active_file_name(&state), "main.rs");
+}
+
+fn labels(state: &EditorState) -> Vec<String> {
+    state
+        .tab_entries()
+        .into_iter()
+        .map(|tab| tab.label)
+        .collect()
+}
+
+/// The first cell of `text` in `row`, counted in characters.
+fn find_cell(window: &TestWindow, row: u16, text: &str) -> usize {
+    let line = window.row_text(row);
+    let byte = line
+        .find(text)
+        .unwrap_or_else(|| panic!("{text} not in {line}"));
+    line[..byte].chars().count()
+}
+
+fn lock() -> std::sync::MutexGuard<'static, ()> {
+    crate::app::state::global_test_state_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[test]
+fn active_tab_is_italic_and_inactive_dirty_dots_are_grey() {
+    let _lock = lock();
+    let directory = project();
+    let mut state = tabbed_state(directory.path(), "README.md");
+    keys(&mut state, "ix\x1b");
+    open(&mut state, directory.path(), "src/main.rs");
+    keys(&mut state, "ix\x1b");
+    let window = draw(&mut state, 80, 12);
+    let style = UiStyle::default();
+    let italic = |row: u16, column: usize| {
+        window.styles[row as usize][column]
+            .to_crossterm()
+            .attributes
+            .has(crossterm::style::Attribute::Italic)
+    };
+    let active = find_cell(&window, 0, "main.rs");
+    let inactive = find_cell(&window, 0, "README.md");
+    assert!(italic(0, active));
+    assert!(!italic(0, inactive));
+    let line: Vec<char> = window.row_text(0).chars().collect();
+    let dots: Vec<usize> = (0..line.len()).filter(|x| line[*x] == '●').collect();
+    assert_eq!(dots.len(), 2, "{}", window.row_text(0));
+    // README's dot sits before main.rs; it takes the inactive grey.
+    assert_eq!(
+        window.foregrounds[0][dots[0]],
+        Some(style.tabline.inactive.fg)
+    );
+    assert_eq!(
+        window.foregrounds[0][dots[1]],
+        Some(style.tabline.modified.fg)
+    );
+}
+
+#[test]
+fn tab_command_switches_by_number() {
+    let _lock = lock();
+    let directory = project();
+    let mut state = tabbed_state(directory.path(), "README.md");
+    open(&mut state, directory.path(), "src/main.rs");
+    keys(&mut state, ":tab 1\n");
+    assert_eq!(active_file_name(&state), "README.md");
+    keys(&mut state, ":tab 2\n");
+    assert_eq!(active_file_name(&state), "main.rs");
+    keys(&mut state, ":tab 3\n");
+    assert_eq!(active_file_name(&state), "main.rs");
+}
+
+#[test]
+fn pinned_tabs_lead_the_bar_and_ask_before_closing_or_unpinning() {
+    let _lock = lock();
+    let directory = project();
+    let mut state = tabbed_state(directory.path(), "README.md");
+    state.configure_mouse(true, false, false, 3, 3);
+    for file in ["src/main.rs", "src/app/mod.rs"] {
+        open(&mut state, directory.path(), file);
+    }
+    keys(&mut state, ":tab pin\n");
+    assert_eq!(labels(&state), ["mod.rs", "README.md", "main.rs"]);
+    let window = draw(&mut state, 80, 12);
+    let bar = window.row_text(0);
+    // The pin takes the close marker's place.
+    let pin = find_cell(&window, 0, "▪");
+    assert!(pin > find_cell(&window, 0, "mod.rs"), "{bar}");
+    assert!(pin < find_cell(&window, 0, "README.md"), "{bar}");
+    assert_eq!(bar.matches('×').count(), 2, "{bar}");
+
+    // Closing asks first; any key but `y` keeps the tab.
+    keys(&mut state, ":bd\n");
+    assert_eq!(labels(&state).len(), 3);
+    assert!(
+        state.status_msg.as_deref().is_some_and(
+            |status| status.contains("closing pinned tab") && status.contains("mod.rs")
+        ),
+        "{:?}",
+        state.status_msg
+    );
+    keys(&mut state, "j");
+    assert!(state.status_msg.is_none());
+    keys(&mut state, "y");
+    assert_eq!(labels(&state).len(), 3, "y after cancelling yanks");
+
+    // Clicking the pin asks to unpin, and `y` turns it back into `×`.
+    keys(&mut state, "\x1b");
+    let click = Event::MouseClick {
+        x: pin as u16,
+        y: 0,
+        button: MouseButton::Left,
+    };
+    handle_editor_event(&mut state, &mut None, click);
+    assert_eq!(labels(&state).len(), 3);
+    assert!(
+        state
+            .status_msg
+            .as_deref()
+            .is_some_and(|status| status.contains("unpinning")),
+        "{:?}",
+        state.status_msg
+    );
+    keys(&mut state, "y");
+    let bar = draw(&mut state, 80, 12).row_text(0);
+    assert_eq!(bar.matches('×').count(), 3, "{bar}");
+    assert!(!bar.contains('▪'), "{bar}");
+    assert_eq!(labels(&state).len(), 3);
+
+    // Enhanced keyboard reporting sends `y` with its modifiers; it still closes.
+    keys(&mut state, ":tab 1\n:tab pin\n:bd\n");
+    assert!(state.tab_prompt_is_pending());
+    handle_editor_event(
+        &mut state,
+        &mut None,
+        Event::KeyWithModifiers(minui::KeyWithModifiers {
+            key: minui::prelude::input::KeyKind::Char('y'),
+            mods: minui::KeyModifiers::default(),
+        }),
+    );
+    assert_eq!(labels(&state), ["README.md", "main.rs"]);
+
+    // `:tab 1` is the pinned tab, and `:tab pin` unpins it.
+    open(&mut state, directory.path(), "src/app/mod.rs");
+    keys(&mut state, ":tab pin\n:tab 2\n");
+    assert_eq!(active_file_name(&state), "README.md");
+    keys(&mut state, ":tab 1\n:tab pin\n:bd\n");
+    assert_eq!(labels(&state), ["README.md", "main.rs"]);
+}
+
+#[test]
+fn pin_icons_show_unsaved_changes() {
+    let _lock = lock();
+    let directory = project();
+    let mut state = tabbed_state(directory.path(), "README.md");
+    keys(&mut state, ":tab pin\n");
+    let style = UiStyle {
+        icons_enabled: true,
+        ..UiStyle::default()
+    };
+    let draw_icons = |state: &mut EditorState| {
+        let mut window = TestWindow::new(80, 12);
+        draw_buffer_view(state, &style, &mut window, &mut FramePerfSample::default()).unwrap();
+        window.row_text(0)
+    };
+    let bar = draw_icons(&mut state);
+    assert!(bar.contains('\u{eba0}') && !bar.contains('×'), "{bar}");
+    keys(&mut state, "ix\x1b");
+    let bar = draw_icons(&mut state);
+    assert!(bar.contains('\u{ebb2}') && !bar.contains('●'), "{bar}");
+}
+
+#[test]
+fn mouse_scrolls_and_drags_tabs() {
+    let _lock = lock();
+    let directory = project();
+    let root = fs::canonicalize(directory.path()).unwrap();
+    let mut state = tabbed_state(directory.path(), "README.md");
+    let mut clipboard = None;
+    state.configure_mouse(true, false, false, 3, 3);
+    for file in ["src/main.rs", "src/app/mod.rs"] {
+        open(&mut state, directory.path(), file);
+    }
+    let window = draw(&mut state, 80, 12);
+    let readme = find_cell(&window, 0, "README.md") as u16;
+    let end = find_cell(&window, 0, "mod.rs") as u16 + 8;
+    let mut send = |state: &mut EditorState, event| {
+        handle_editor_event(state, &mut clipboard, event);
+    };
+    send(
+        &mut state,
+        Event::MouseClick {
+            x: readme,
+            y: 0,
+            button: MouseButton::Left,
+        },
+    );
+    draw(&mut state, 80, 12);
+    send(
+        &mut state,
+        Event::MouseDrag {
+            x: end,
+            y: 3,
+            button: MouseButton::Left,
+        },
+    );
+    send(
+        &mut state,
+        Event::MouseRelease {
+            x: end,
+            y: 3,
+            button: MouseButton::Left,
+        },
+    );
+    assert_eq!(labels(&state), ["main.rs", "mod.rs", "README.md"]);
+    assert_eq!(active_file_name(&state), "README.md");
+
+    // A narrow bar scrolls with the wheel, without switching tabs.
+    for index in 0..6 {
+        let name = format!("long_file_name_{index}.txt");
+        fs::write(root.join(&name), "").unwrap();
+        open(&mut state, directory.path(), &name);
+    }
+    let window = draw(&mut state, 40, 12);
+    let before = window.row_text(0);
+    assert!(before.contains("long_file_name_5"), "{before}");
+    send(
+        &mut state,
+        Event::MouseScroll {
+            x: 10,
+            y: 0,
+            delta: -1,
+        },
+    );
+    let after = draw(&mut state, 40, 12).row_text(0);
+    assert_ne!(before, after);
+    assert!(!after.contains("long_file_name_5"), "{after}");
+    assert_eq!(active_file_name(&state), "long_file_name_5.txt");
+    // Switching tabs brings the active tab back into view.
+    keys(&mut state, ":bp\n");
+    assert!(
+        draw(&mut state, 40, 12)
+            .row_text(0)
+            .contains("long_file_name_4")
+    );
 }

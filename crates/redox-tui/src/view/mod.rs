@@ -169,7 +169,7 @@ pub(crate) fn draw_buffer_view(
             width: tab_width,
             height: tabline_height,
         };
-        let hits = draw_tabline(&tabs, &tab_style, &mut bar)?;
+        let hits = draw_tabline(&tabs, &tab_style, &mut bar, state.tab_scroll())?;
         chrome.tabline = Some((
             ChromeRect {
                 x: origin + tab_x,
