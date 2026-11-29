@@ -113,7 +113,7 @@ impl EditorState {
                 } else {
                     outer.saturating_sub(column).saturating_add(1)
                 };
-                self.resize_sidebar(width);
+                self.drag_sidebar_width(width);
             }
             ResizeTarget::Editor(path) => {
                 let Some((SplitNode::Split { axis, .. }, area)) =

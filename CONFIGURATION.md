@@ -501,7 +501,7 @@ sidebar_follow_current_file = true
 | --- | --- | --- |
 | `style` | `"popup"` | `"popup"` opens the editable, oil-style directory popup. `"sidebar"` docks an editable project tree beside the editor. |
 | `sidebar_position` | `"left"` | `"left"` narrows the editor to make room for the sidebar. `"right"` draws the sidebar over the right side of the editor, which keeps its full width. |
-| `sidebar_width` | `30` | The widest the sidebar sizes itself, in columns including its border, from `12`. When it first opens, the sidebar fits its widest listed row, up to this width, and keeps that width. Drag the border with the mouse to set a width for the session; it then stays at that width. The editor always keeps at least 20 columns; narrower terminals hide the sidebar. |
+| `sidebar_width` | `30` | The widest the sidebar sizes itself, in columns including its border, from `12`. When it first opens, the sidebar fits its widest listed row, up to this width, and keeps that width. Drag the border with the mouse to set a width for the session; it then stays at that width. Drag it narrower than 12 columns to close the sidebar; it forgets the dragged width and fits its rows again when reopened. The editor always keeps at least 20 columns; narrower terminals hide the sidebar. |
 | `sidebar_show_hidden` | `true` | List dotfiles and dot-directories, `.git` included. `g.` in the tree toggles them for the session. |
 | `sidebar_open_on_start` | `false` | Open the sidebar, without focus, when Redox starts. Requires `style = "sidebar"`. |
 | `sidebar_follow_current_file` | `true` | Expand the tree to the file shown in the editor and select it whenever the editor switches files. The tree keeps its scroll position; focusing it brings the file into view. |
@@ -510,7 +510,8 @@ The sidebar is rooted at the directory Redox was launched from; `redox <dir>`
 (for example `redox .`) roots it at `<dir>` and opens it, focused, beside an
 empty buffer. `:sidebar` toggles it in either style. With `style = "sidebar"`,
 `<leader>e` opens and focuses it, focuses it when it is open, and closes it when
-it already has focus. `Ctrl-w h` from the leftmost split moves into a left
+it already has focus. Reopened while the editor shows the same file, the tree
+comes back on the entry and scroll it was left at. `Ctrl-w h` from the leftmost split moves into a left
 sidebar and `Ctrl-w l` moves back; for a right sidebar, `Ctrl-w l` from the
 rightmost split moves in and `Ctrl-w h` moves back.
 Neither the editor nor the sidebar dims while the other has focus; both dim
@@ -557,6 +558,7 @@ meanings:
 | `-` | Move to the containing directory and collapse it |
 | `o` / `O` | Start a new entry below or above. Below an expanded directory, it starts inside it |
 | `g.` | Show or hide dotfiles for this session |
+| `zz` / `zt` / `zb` | Scroll the cursor line to the middle, top, or bottom of the tree |
 | `:w` | Apply renames, creations, moves, copies, and deletions |
 | `y` | Confirm the deletions listed by `:w` |
 | `Esc` | Return focus to the editor (in normal mode) |

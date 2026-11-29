@@ -94,6 +94,10 @@ pub(crate) struct SidebarState {
     synced_buffer: Option<BufferId>,
     /// `g` was just pressed in the tree, so `.` toggles hidden files.
     pending_g: bool,
+    /// `z` was just pressed in the tree, so `z`, `t`, or `b` scrolls it.
+    pending_z: bool,
+    /// Where the tree was when it closed, to come back to on reopening.
+    reopen: Option<SidebarReopen>,
     /// The delete confirmation on screen came from the tree.
     confirming_delete: bool,
     config: ExplorerConfig,
@@ -101,6 +105,15 @@ pub(crate) struct SidebarState {
     status_lead: u16,
     /// The part of a right sidebar still to draw over the editor this frame.
     overlay: Option<SidebarOverlay>,
+}
+
+/// The tree's place when it closed: the entry under the cursor, the scroll,
+/// and the editor buffer then shown, which the tree would otherwise reveal.
+#[derive(Debug, Clone)]
+struct SidebarReopen {
+    entry: Option<PathBuf>,
+    scroll: usize,
+    editor: BufferId,
 }
 
 /// A right sidebar drawn over the editor, in the editor area's coordinates.
@@ -310,12 +323,31 @@ impl EditorState {
         self.request_redraw();
     }
 
+    /// Dragging the border: narrower than the minimum closes the sidebar,
+    /// and it forgets its width, so the next open fits its rows again.
+    /// Dragging back out in the same drag reopens it.
+    pub(crate) fn drag_sidebar_width(&mut self, width: u16) {
+        if width < MIN_SIDEBAR_WIDTH {
+            if self.sidebar.visible {
+                self.close_sidebar();
+                self.sidebar.width_override = None;
+                self.sidebar.fit_width = None;
+            }
+            return;
+        }
+        if !self.sidebar.visible {
+            self.open_sidebar(false);
+        }
+        self.resize_sidebar(width);
+    }
+
     /// Roots the tree at `dir`, as when Redox is launched on a directory.
     pub(crate) fn set_sidebar_root(&mut self, dir: PathBuf) {
         let dir = fs::canonicalize(&dir).unwrap_or(dir);
         if self.sidebar.root != dir {
             self.sidebar.root = dir;
             self.sidebar.expanded.clear();
+            self.sidebar.reopen = None;
             self.discard_sidebar_buffer();
         }
     }
@@ -328,9 +360,27 @@ impl EditorState {
             self.sidebar.visible = true;
             self.sidebar.synced_buffer = None;
             self.ensure_sidebar_buffer();
-            self.sync_sidebar();
-            // Opening starts on the current file; later switches don't scroll.
-            self.sidebar.keep_cursor_visible = true;
+            let reopen = self.sidebar.reopen.take();
+            match reopen {
+                // Back on the same file: the tree is where it was left.
+                Some(reopen) if reopen.editor == self.session.active_id() => {
+                    self.sidebar.synced_buffer = Some(reopen.editor);
+                    let line = reopen.entry.and_then(|entry| {
+                        let analysis = self.sidebar_analysis()?;
+                        analysis.shape.iter().position(|line| line.path == entry)
+                    });
+                    if let Some(line) = line {
+                        self.set_sidebar_cursor(line);
+                    }
+                    self.sidebar.scroll = reopen.scroll;
+                    self.sidebar.keep_cursor_visible = false;
+                }
+                _ => {
+                    self.sync_sidebar();
+                    // Opening starts on the current file; later switches don't scroll.
+                    self.sidebar.keep_cursor_visible = true;
+                }
+            }
             if self.sidebar.width_override.is_none() && self.sidebar.fit_width.is_none() {
                 self.sidebar.fit_width = self.sidebar_fit_width();
             }
@@ -345,6 +395,15 @@ impl EditorState {
         // Closing from a key in the tree hands the editor its buffer back first.
         self.restore_from_sidebar_buffer();
         self.unfocus_sidebar();
+        let cursor = self.sidebar_cursor_line();
+        let entry = self
+            .sidebar_analysis()
+            .and_then(|analysis| Some(analysis.shape.get(cursor)?.path.clone()));
+        self.sidebar.reopen = Some(SidebarReopen {
+            entry,
+            scroll: self.sidebar.scroll,
+            editor: self.session.active_id(),
+        });
         self.sidebar.visible = false;
         // Unsaved edits wait for the next open; a clean tree is rebuilt then.
         if !self.sidebar_has_unsaved_changes() {
@@ -1283,13 +1342,34 @@ impl EditorState {
             self.toggle_sidebar_hidden();
             return true;
         }
+        if normal && self.sidebar.pending_z && matches!(label.as_str(), "z" | "t" | "b") {
+            self.sidebar.pending_z = false;
+            self.input.reset_prefixes();
+            self.scroll_sidebar_to_cursor(&label);
+            return true;
+        }
         let idle = normal && !self.input.has_pending_input();
         self.sidebar.pending_g = idle && label == "g";
+        self.sidebar.pending_z = idle && label == "z";
         if idle && (label == "o" || label == "O") {
             self.sidebar_open_line(label == "O");
             return true;
         }
         false
+    }
+
+    /// `zz`, `zt`, and `zb`: puts the cursor line in the middle, at the top,
+    /// or at the bottom of the tree, as far as the tree's length allows.
+    fn scroll_sidebar_to_cursor(&mut self, place: &str) {
+        let line = self.sidebar_cursor_line();
+        let rows = self.sidebar.viewport_rows.max(1);
+        self.sidebar.scroll = match place {
+            "t" => line,
+            "b" => (line + 1).saturating_sub(rows),
+            _ => line.saturating_sub(rows / 2),
+        };
+        self.sidebar.keep_cursor_visible = false;
+        self.request_redraw();
     }
 
     fn toggle_sidebar_hidden(&mut self) {

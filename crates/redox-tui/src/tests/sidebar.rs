@@ -701,6 +701,108 @@ fn drag_border(state: &mut EditorState, from: u16, to: u16) {
 }
 
 #[test]
+fn toggling_keeps_the_tree_where_it_was_and_zz_centres_it() {
+    let _lock = lock();
+    let directory = project();
+    for index in 0..30 {
+        fs::write(directory.path().join(format!("z_{index:02}.txt")), "").unwrap();
+    }
+    let mut state = sidebar_state(directory.path(), "README.md", SidebarPosition::Left);
+    keys(&mut state, " e");
+    draw(&mut state, 80, 12);
+    select(&mut state, "z_20.txt");
+    draw(&mut state, 80, 12);
+    let line = state
+        .sidebar_rows_for_test()
+        .iter()
+        .position(|(_, name, _)| name == "z_20.txt")
+        .unwrap();
+    // `zz` puts the cursor line in the middle of the tree's rows.
+    keys(&mut state, "zz");
+    let rows = 12 - 1 - 1; // The header, beside the tab bar, and the status line.
+    draw(&mut state, 80, 12);
+    assert_eq!(state.sidebar_scroll_offset(), line - rows / 2);
+    // `zt` puts it at the top, keeping the usual two rows of context.
+    keys(&mut state, "zt");
+    draw(&mut state, 80, 12);
+    assert_eq!(state.sidebar_scroll_offset(), line - 2);
+    keys(&mut state, "zz");
+    draw(&mut state, 80, 12);
+    let scroll = state.sidebar_scroll_offset();
+
+    // Closing and reopening comes back to the same entry and scroll.
+    keys(&mut state, " e");
+    assert!(!state.sidebar_is_visible());
+    keys(&mut state, " e");
+    draw(&mut state, 80, 12);
+    assert_eq!(
+        state.sidebar_selected_name_for_test().as_deref(),
+        Some("z_20.txt")
+    );
+    assert_eq!(state.sidebar_scroll_offset(), scroll);
+}
+
+#[test]
+fn dragging_the_border_past_the_minimum_closes_the_sidebar() {
+    let _lock = lock();
+    let directory = project();
+    let mut fresh = sidebar_state(directory.path(), "README.md", SidebarPosition::Left);
+    fresh.configure_explorer(ExplorerConfig {
+        style: ExplorerLayout::Sidebar,
+        sidebar_width: 40,
+        ..ExplorerConfig::default()
+    });
+    let mut state = sidebar_state(directory.path(), "README.md", SidebarPosition::Left);
+    state.configure_explorer(ExplorerConfig {
+        style: ExplorerLayout::Sidebar,
+        sidebar_width: 40,
+        ..ExplorerConfig::default()
+    });
+    state.resize_sidebar(24);
+    state.configure_mouse(true, false, false, 3, 3);
+    keys(&mut state, " e\x1b");
+    draw(&mut state, 80, 12);
+    drag_border(&mut state, 22, 3);
+    assert!(!state.sidebar_is_visible());
+    // Reopening fits the rows again instead of the dragged width.
+    keys(&mut state, " e");
+    let mut fresh_clipboard = None;
+    handle_editor_event(&mut fresh, &mut fresh_clipboard, Event::Character(' '));
+    handle_editor_event(&mut fresh, &mut fresh_clipboard, Event::Character('e'));
+    assert!(state.sidebar_is_visible());
+    assert_eq!(state.sidebar_width(80), fresh.sidebar_width(80));
+    assert_ne!(state.sidebar_width(80), 24);
+
+    // Dragging back out in the same drag reopens it at that width.
+    draw(&mut state, 80, 12);
+    let edge = state.sidebar_width(80) - 2;
+    let mut clipboard = None;
+    let button = MouseButton::Left;
+    for event in [
+        Event::MouseClick {
+            x: edge,
+            y: 3,
+            button,
+        },
+        Event::MouseDrag { x: 3, y: 3, button },
+        Event::MouseDrag {
+            x: 20,
+            y: 3,
+            button,
+        },
+        Event::MouseRelease {
+            x: 20,
+            y: 3,
+            button,
+        },
+    ] {
+        handle_editor_event(&mut state, &mut clipboard, event);
+    }
+    assert!(state.sidebar_is_visible());
+    assert_eq!(state.sidebar_width(80), 22);
+}
+
+#[test]
 fn without_icons_file_names_sit_right_after_their_guides() {
     let _lock = lock();
     let directory = project();
