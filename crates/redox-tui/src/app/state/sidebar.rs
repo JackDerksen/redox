@@ -22,8 +22,6 @@ use crate::ui::helpers::text_width;
 use plan::{Snapshot, TreeOp, TreePlan, applied_changes, delete_confirmation_lines, execute_plan};
 use tree::{INDENT, ShapeLine, entry_line, parse_shape};
 
-/// Entries never listed in the tree.
-const ALWAYS_HIDDEN: &[&str] = &[".git"];
 /// Rows kept visible above and below the cursor while it moves.
 const SIDEBAR_SCROLLOFF: usize = 2;
 /// Columns left for the editor; narrower terminals hide the sidebar.
@@ -216,8 +214,7 @@ fn read_directory(dir: &Path, show_hidden: bool) -> Vec<SidebarEntry> {
         .filter_map(Result::ok)
         .filter_map(|entry| {
             let name = entry.file_name().to_string_lossy().into_owned();
-            let listed =
-                !ALWAYS_HIDDEN.contains(&name.as_str()) && (show_hidden || !name.starts_with('.'));
+            let listed = show_hidden || !name.starts_with('.');
             listed.then(|| SidebarEntry {
                 is_dir: entry.path().is_dir(),
                 name,

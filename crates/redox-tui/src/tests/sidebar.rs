@@ -307,11 +307,17 @@ fn deleting_lines_asks_before_removing_files() {
 fn hidden_files_toggle_and_escape_returns_to_the_editor() {
     let _lock = lock();
     let directory = project();
+    fs::create_dir(directory.path().join(".git")).unwrap();
     let mut state = sidebar_state(directory.path(), "README.md", SidebarPosition::Left);
     keys(&mut state, " e");
-    assert!(names(&mut state).contains(&".env".to_string()));
+    // Hidden folders, `.git` included, follow the toggle like hidden files.
+    for hidden in [".env", ".git"] {
+        assert!(names(&mut state).contains(&hidden.to_string()), "{hidden}");
+    }
     keys(&mut state, "g.");
-    assert!(!names(&mut state).contains(&".env".to_string()));
+    for hidden in [".env", ".git"] {
+        assert!(!names(&mut state).contains(&hidden.to_string()), "{hidden}");
+    }
     keys(&mut state, "\x1b");
     assert!(state.sidebar_is_visible());
     assert!(!state.sidebar_is_focused());

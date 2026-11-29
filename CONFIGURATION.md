@@ -473,7 +473,7 @@ sidebar_follow_current_file = true
 | `style` | `"popup"` | `"popup"` opens the editable, oil-style directory popup. `"sidebar"` docks an editable project tree beside the editor. |
 | `sidebar_position` | `"left"` | `"left"` narrows the editor to make room for the sidebar. `"right"` draws the sidebar over the right side of the editor, which keeps its full width. |
 | `sidebar_width` | `30` | The widest the sidebar sizes itself, in columns including its border, from `12`. When it first opens, the sidebar fits its widest listed row, up to this width, and keeps that width. Drag the border with the mouse to set a width for the session; it then stays at that width. The editor always keeps at least 20 columns; narrower terminals hide the sidebar. |
-| `sidebar_show_hidden` | `true` | List dotfiles and dot-directories. `.git` is never listed. |
+| `sidebar_show_hidden` | `true` | List dotfiles and dot-directories, `.git` included. `g.` in the tree toggles them for the session. |
 | `sidebar_open_on_start` | `false` | Open the sidebar, without focus, when Redox starts. Requires `style = "sidebar"`. |
 | `sidebar_follow_current_file` | `true` | Expand the tree to the file shown in the editor and select it whenever the editor switches files. The tree keeps its scroll position; focusing it brings the file into view. |
 
