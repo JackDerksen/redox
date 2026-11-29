@@ -9,7 +9,7 @@ use minui::window::CursorSpec;
 use minui::{Color, Window};
 
 use crate::app::state::sidebar::tree::ShapeLine;
-use crate::app::state::sidebar::{SIDEBAR_GLYPH_CELLS, SIDEBAR_HEADER_ROWS, SidebarSelection};
+use crate::app::state::sidebar::{SIDEBAR_HEADER_ROWS, SidebarSelection};
 use crate::app::{EditorMode, EditorState};
 use crate::config::SidebarPosition;
 use crate::ui::UiStyle;
@@ -119,9 +119,9 @@ pub(crate) fn draw_sidebar(
                 current: !line.is_dir && current.as_deref() == Some(line.path.as_path()),
                 git: git.get(offset).copied().flatten(),
                 diagnostics: diagnostics.get(&line.path).copied(),
-                selection: frame
-                    .selection
-                    .and_then(|selection| row_selection(&selection, index, line)),
+                selection: frame.selection.and_then(|selection| {
+                    row_selection(&selection, index, line, style.icons_enabled)
+                }),
             },
         )?;
     }
@@ -139,7 +139,8 @@ pub(crate) fn draw_sidebar(
         && (start..end).contains(&frame.cursor.line)
         && let Some(line) = frame.lines.get(frame.cursor.line)
     {
-        let column = layout.x as usize + display_column(line, frame.cursor.col);
+        let column =
+            layout.x as usize + display_column(line, frame.cursor.col, style.icons_enabled);
         if column < layout.limit as usize {
             window.request_cursor(CursorSpec {
                 x: column as u16,
@@ -178,20 +179,21 @@ enum RowSelection {
 
 /// The display cell of buffer column `col`, counted from the text's start.
 /// The icon sits between the indentation and the name.
-fn display_column(line: &ShapeLine, col: usize) -> usize {
+fn display_column(line: &ShapeLine, col: usize, icons: bool) -> usize {
     if col < line.indent || line.blank {
         return col;
     }
     let before: String = line.name.chars().take(col - line.indent).collect();
     let name_chars = line.name.chars().count();
     let past_name = (col - line.indent).saturating_sub(name_chars);
-    line.indent + SIDEBAR_GLYPH_CELLS + text_width(&before) + past_name
+    line.indent + line.glyph_cells(icons) + text_width(&before) + past_name
 }
 
 fn row_selection(
     selection: &SidebarSelection,
     index: usize,
     line: &ShapeLine,
+    icons: bool,
 ) -> Option<RowSelection> {
     if selection.mode == EditorMode::VisualLine {
         return (selection.start.line..=selection.end.line)
@@ -204,9 +206,9 @@ fn row_selection(
     let from = if from == line.indent && !line.blank {
         line.indent
     } else {
-        display_column(line, from)
+        display_column(line, from, icons)
     };
-    let to = display_column(line, to).max(from + 1);
+    let to = display_column(line, to, icons).max(from + 1);
     Some(RowSelection::Cells(from, to))
 }
 
@@ -293,14 +295,16 @@ fn draw_line(
     }
     let expanded = line.has_children;
     let glyph = match (line.is_dir, style.icons_enabled) {
-        (true, true) => folder_icon(expanded),
-        (true, false) if expanded => "▾",
-        (true, false) => "▸",
-        (false, true) => file_icon(&line.path),
-        (false, false) => " ",
+        (true, true) => Some(folder_icon(expanded)),
+        (true, false) if expanded => Some("▾"),
+        (true, false) => Some("▸"),
+        (false, true) => Some(file_icon(&line.path)),
+        (false, false) => None,
     };
-    writer.write(glyph, on_row(base))?;
-    writer.write(" ", on_row(base))?;
+    if let Some(glyph) = glyph {
+        writer.write(glyph, on_row(base))?;
+        writer.write(" ", on_row(base))?;
+    }
 
     let mut markers: Vec<(String, TextStyle)> = Vec::new();
     if let Some((errors, warnings)) = diagnostics {

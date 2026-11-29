@@ -28,8 +28,6 @@ const SIDEBAR_SCROLLOFF: usize = 2;
 const MIN_EDITOR_COLUMNS: u16 = 20;
 /// Rows above the tree: the project name.
 pub(crate) const SIDEBAR_HEADER_ROWS: u16 = 1;
-/// Cells for a row's icon and the space after it.
-pub(crate) const SIDEBAR_GLYPH_CELLS: usize = 2;
 const SIDEBAR_BUFFER_NAME: &str = "[sidebar]";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -782,6 +780,7 @@ impl EditorState {
             .root
             .file_name()
             .map_or(0, |name| text_width(&name.to_string_lossy()));
+        let icons = self.icons_enabled;
         let widest = self
             .sidebar_analysis()?
             .shape
@@ -789,7 +788,7 @@ impl EditorState {
             .filter(|line| !line.blank)
             .map(|line| {
                 line.indent
-                    + SIDEBAR_GLYPH_CELLS
+                    + line.glyph_cells(icons)
                     + text_width(&line.name)
                     + usize::from(line.is_dir)
             })

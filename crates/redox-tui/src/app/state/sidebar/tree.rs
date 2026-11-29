@@ -39,6 +39,13 @@ impl ShapeLine {
     pub(crate) fn hidden(&self) -> bool {
         self.name.starts_with('.')
     }
+
+    /// Cells for the icon and the space after it, between the indentation
+    /// and the name. Without icons only directories keep one, for their
+    /// arrow, so a file's name sits right after its guide.
+    pub(crate) fn glyph_cells(&self, icons: bool) -> usize {
+        if icons || self.is_dir { 2 } else { 0 }
+    }
 }
 
 /// Reads the tree shape from the sidebar text.

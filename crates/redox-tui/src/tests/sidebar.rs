@@ -537,6 +537,29 @@ fn drag_border(state: &mut EditorState, from: u16, to: u16) {
 }
 
 #[test]
+fn without_icons_file_names_sit_right_after_their_guides() {
+    let _lock = lock();
+    let directory = project();
+    let mut state = sidebar_state(directory.path(), "README.md", SidebarPosition::Left);
+    keys(&mut state, " e");
+    select(&mut state, "src");
+    keys(&mut state, "\n");
+    let window = draw(&mut state, 80, 12);
+    let rows: Vec<String> = (0..12).map(|row| cells(&window, row, 1, 22)).collect();
+    let row = |name: &str| {
+        rows.iter()
+            .find(|row| row.contains(name))
+            .unwrap_or_else(|| panic!("{name} in {rows:?}"))
+            .trim_end()
+            .to_string()
+    };
+    assert_eq!(row("src/"), "▾ src/");
+    assert_eq!(row("app/"), "│ ▸ app/");
+    assert_eq!(row("main.rs"), "└ main.rs");
+    assert_eq!(row("README.md"), "README.md");
+}
+
+#[test]
 fn sidebar_hugs_its_rows_until_resized() {
     let _lock = lock();
     let directory = project();
@@ -551,10 +574,11 @@ fn sidebar_hugs_its_rows_until_resized() {
     });
     state.set_sidebar_root_for_test(root.clone());
     keys(&mut state, " e");
-    // A space, the icon and its space, the name, then the edge and the gap.
+    // A space, the name (a file has no icon cells without icons), then the
+    // edge and the gap.
     let name = "a_rather_long_file_name.txt".len() as u16;
     let title = root.file_name().unwrap().len() as u16;
-    let fit = 1 + 2 + name.max(title) + 2;
+    let fit = 1 + name.max(title) + 2;
     assert_eq!(state.sidebar_width(120), fit);
     let window = draw(&mut state, 120, 12);
     let row = (0..12)
