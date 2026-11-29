@@ -33,9 +33,35 @@ pub(crate) struct MouseState {
     drag: Option<(PaneId, Pos)>,
     resize_drag: Option<ResizeTarget>,
     origin: u16,
+    /// Rows above the editor area, such as the tab bar.
+    top: u16,
     width: u16,
     height: u16,
     last_click: Option<PopupClick>,
+    chrome: ChromeMouse,
+}
+
+/// Screen areas outside the editor that take clicks, such as the tab bar.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct ChromeMouse {
+    pub(crate) tabline: Option<(ChromeRect, Vec<crate::ui::widgets::tabline::TabHit>)>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ChromeRect {
+    pub(crate) x: u16,
+    pub(crate) y: u16,
+    pub(crate) width: u16,
+    pub(crate) height: u16,
+}
+
+impl ChromeRect {
+    fn contains(self, x: u16, y: u16) -> bool {
+        x >= self.x
+            && y >= self.y
+            && x < self.x.saturating_add(self.width)
+            && y < self.y.saturating_add(self.height)
+    }
 }
 
 #[derive(Debug)]
@@ -140,13 +166,21 @@ impl EditorState {
         self.mouse.scroll_step_horizontal = scroll_step_horizontal;
     }
 
-    pub(crate) fn set_mouse_viewport(&mut self, origin: u16, width: u16, height: u16) {
-        if (origin, width, height) != (self.mouse.origin, self.mouse.width, self.mouse.height) {
+    pub(crate) fn set_mouse_viewport(&mut self, origin: u16, top: u16, width: u16, height: u16) {
+        if (origin, top, width, height)
+            != (
+                self.mouse.origin,
+                self.mouse.top,
+                self.mouse.width,
+                self.mouse.height,
+            )
+        {
             self.mouse.drag = None;
             self.mouse.last_click = None;
             self.mouse.list_scroll.clear();
         }
         self.mouse.origin = origin;
+        self.mouse.top = top;
         self.mouse.width = width;
         self.mouse.height = height;
     }
@@ -172,8 +206,9 @@ impl EditorState {
                         .any(|popup| self.mouse_popup_is_active(popup.kind))
                     && x >= self.mouse.origin
                     && x < self.mouse.origin.saturating_add(self.mouse.width)
+                    && y >= self.mouse.top
                 {
-                    self.resize_target_at(x - self.mouse.origin, y)
+                    self.resize_target_at(x - self.mouse.origin, y - self.mouse.top)
                 } else {
                     None
                 };
@@ -200,7 +235,14 @@ impl EditorState {
                 let Some(target) = self.mouse.resize_drag.take() else {
                     return false;
                 };
-                self.drag_pane_resize(&target, x.saturating_sub(self.mouse.origin), y);
+                let (column, row) = match target {
+                    ResizeTarget::Terminal => (x.saturating_sub(self.mouse.origin), y),
+                    ResizeTarget::Editor(_) => (
+                        x.saturating_sub(self.mouse.origin),
+                        y.saturating_sub(self.mouse.top),
+                    ),
+                };
+                self.drag_pane_resize(&target, column, row);
                 if matches!(event, Event::MouseDrag { .. }) {
                     self.mouse.resize_drag = Some(target);
                 }
@@ -227,7 +269,117 @@ impl EditorState {
             && !self.rain_is_active()
     }
 
+    pub(crate) fn set_mouse_chrome(&mut self, chrome: ChromeMouse) {
+        self.mouse.chrome = chrome;
+    }
+
+    /// Handles the pointer over the tab bar. Popups over the editor
+    /// keep the pointer while open, and editor drags continue across them.
+    pub(crate) fn handle_chrome_mouse(&mut self, event: &Event) -> bool {
+        if !self.mouse.enabled || !crate::input::is_mouse_event(event) {
+            return false;
+        }
+        if self.mouse.drag.is_some()
+            || self.mouse.resize_drag.is_some()
+            || self
+                .mouse
+                .popups
+                .iter()
+                .any(|popup| self.mouse_popup_is_active(popup.kind))
+            || !matches!(
+                self.mode,
+                EditorMode::Normal
+                    | EditorMode::Insert
+                    | EditorMode::Visual
+                    | EditorMode::VisualLine
+                    | EditorMode::VisualBlock
+            )
+        {
+            return false;
+        }
+        let (x, y) = match *event {
+            Event::MouseClick { x, y, .. }
+            | Event::MouseDrag { x, y, .. }
+            | Event::MouseRelease { x, y, .. }
+            | Event::MouseMove { x, y }
+            | Event::MouseScroll { x, y, .. }
+            | Event::MouseScrollHorizontal { x, y, .. } => (x, y),
+            _ => return false,
+        };
+        let tabline = self
+            .mouse
+            .chrome
+            .tabline
+            .as_ref()
+            .filter(|(area, _)| area.contains(x, y))
+            .map(|(area, hits)| {
+                let local = x - area.x;
+                hits.iter()
+                    .find(|hit| local >= hit.x && local < hit.x + hit.width)
+                    .map(|hit| (*hit, local == hit.close_x))
+            });
+        if tabline.is_none() {
+            return false;
+        }
+        self.mouse.last_click = None;
+        if let Event::MouseClick { button, .. } = *event
+            && let Some(Some((hit, on_close))) = tabline
+        {
+            if self.mode != EditorMode::Normal {
+                let (width, height) = self.viewport_size();
+                self.apply_input(InputAction::SetMode(EditorMode::Normal), width, height);
+            }
+            match button {
+                MouseButton::Left if on_close => self.close_tab(hit.id),
+                MouseButton::Left => self.switch_to_tab(hit.id),
+                MouseButton::Middle => self.close_tab(hit.id),
+                _ => {}
+            }
+        }
+        self.request_redraw();
+        true
+    }
+
+    /// Shifts a pointer event into editor-area rows, below the tab bar.
+    fn editor_local_event(&self, event: &Event) -> Event {
+        let top = self.mouse.top;
+        match *event {
+            Event::MouseClick { x, y, button } => Event::MouseClick {
+                x,
+                y: y.saturating_sub(top),
+                button,
+            },
+            Event::MouseDrag { x, y, button } => Event::MouseDrag {
+                x,
+                y: y.saturating_sub(top),
+                button,
+            },
+            Event::MouseRelease { x, y, button } => Event::MouseRelease {
+                x,
+                y: y.saturating_sub(top),
+                button,
+            },
+            Event::MouseMove { x, y } => Event::MouseMove {
+                x,
+                y: y.saturating_sub(top),
+            },
+            Event::MouseScroll { x, y, delta } => Event::MouseScroll {
+                x,
+                y: y.saturating_sub(top),
+                delta,
+            },
+            Event::MouseScrollHorizontal { x, y, delta } => Event::MouseScrollHorizontal {
+                x,
+                y: y.saturating_sub(top),
+                delta,
+            },
+            ref other => other.clone(),
+        }
+    }
+
     pub(crate) fn handle_mouse_input(&mut self, event: &Event) -> bool {
+        let localized = self.editor_local_event(event);
+        let event = &localized;
         let is_mouse = crate::input::is_mouse_event(event);
         if !is_mouse {
             self.mouse.last_click = None;

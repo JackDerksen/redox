@@ -59,6 +59,7 @@ pub fn run() -> anyhow::Result<()> {
     state.configure_animations(config.animations);
     state.icons_enabled = config.icons_enabled;
     state.save = config.save;
+    state.tabline = config.tabline;
     state.configure(
         input,
         config.undo_tree_history_size,

@@ -13,11 +13,13 @@ use std::time::Instant;
 use minui::prelude::{render::Window, widgets::Widget};
 use minui::widgets::WindowView;
 
+use crate::app::state::mouse::{ChromeMouse, ChromeRect};
 use crate::app::{EditorState, FramePerfSample};
 use crate::ui::helpers::proportional_size;
 use crate::ui::render::LineViewport;
 use crate::ui::text_style::TextStyle;
 use crate::ui::widgets::popup::{MousePopup, PopupLayout, PopupMouseLayout, popup_occludes_cursor};
+use crate::ui::widgets::tabline::draw_tabline;
 use crate::ui::{
     STATUS_BAR_HEIGHT_CELLS, UiStyle, build_editor_status_bar, draw_code_actions_popup,
     draw_command_line_popup, draw_completion_popup, draw_completion_preview,
@@ -78,16 +80,24 @@ pub(crate) fn draw_buffer_view(
         state.set_status(format!("could not resize terminal: {error:#}"));
     }
     let editor_height = height.saturating_sub(state.terminal.height(height));
-    state.set_mouse_viewport(origin, viewport_width, editor_height);
+    let tabline_height = state.tabline_height().min(editor_height.saturating_sub(1));
+    let editor_width = viewport_width;
+    state.set_mouse_viewport(
+        origin,
+        tabline_height,
+        editor_width,
+        editor_height - tabline_height,
+    );
+    let mut chrome = ChromeMouse::default();
     {
         let mut editor = WindowView {
             window: &mut viewport,
             x_offset: 0,
-            y_offset: 0,
+            y_offset: tabline_height,
             scroll_x: 0,
             scroll_y: 0,
-            width: viewport_width,
-            height: editor_height,
+            width: editor_width,
+            height: editor_height - tabline_height,
         };
         draw_editor_area(state, style, &mut editor, perf)?;
         if state.terminal.is_visible() {
@@ -95,6 +105,31 @@ pub(crate) fn draw_buffer_view(
             build_editor_status_bar(state, style).draw(&mut editor)?;
         }
     }
+    if tabline_height > 0 {
+        let tabs = state.tab_entries();
+        let tab_style =
+            style.dimmed_by(style.dim_amount * state.popup_background_dimming(Instant::now()));
+        let mut bar = WindowView {
+            window: &mut viewport,
+            x_offset: 0,
+            y_offset: 0,
+            scroll_x: 0,
+            scroll_y: 0,
+            width: editor_width,
+            height: tabline_height,
+        };
+        let hits = draw_tabline(&tabs, &tab_style, &mut bar)?;
+        chrome.tabline = Some((
+            ChromeRect {
+                x: origin,
+                y: 0,
+                width: editor_width,
+                height: tabline_height,
+            },
+            hits,
+        ));
+    }
+    state.set_mouse_chrome(chrome);
     if state.terminal.is_focused() {
         hide_cursor(&mut viewport);
     }

@@ -1,3 +1,4 @@
+mod chrome;
 mod mouse;
 use std::collections::BTreeMap;
 use std::fs;

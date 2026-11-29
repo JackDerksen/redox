@@ -453,6 +453,45 @@ Go files (gofmt requires them) and Makefiles (`Makefile`, `makefile`,
 two trailing spaces mark a line break. Neither pass touches `*.tsv`, `*.diff`, or
 `*.patch` files. Both passes edit lines in place, so marks stay where they were.
 
+## Tab bar
+
+```toml
+[tabline]
+enabled = false
+hide_single_buffer = false
+```
+
+| Option | Default | Behaviour |
+| --- | --- | --- |
+| `enabled` | `false` | Show a tab per open file above the editor, in the order the files were opened. |
+| `hide_single_buffer` | `false` | Hide the bar until at least two files are open. |
+
+Each tab shows the file name (with enough parent directories to tell apart files
+that share a name), its error or warning count, and `●` when it has unsaved
+changes or `×` otherwise. The active tab is marked with `▎`. When the tabs do not
+fit, the bar scrolls to keep the active tab visible and shows `‹` or `›`.
+
+While the bar is enabled, `:bn` and `:bp` move through the tabs in order. Bind
+them to keys if you want shortcuts, for example:
+
+```toml
+[[bind]]
+mode = "normal"
+keys = "]b"
+command = "bn"
+desc = "Next tab"
+
+[[bind]]
+mode = "normal"
+keys = "[b"
+command = "bp"
+desc = "Previous tab"
+```
+
+With `mouse = true`, click a tab to switch to it, and click its `×` or
+middle-click it to close it. Closing a tab with unsaved changes is refused, as
+with `:bd`. Zen mode hides the tab bar.
+
 ## Popup sizes
 
 Use `[popups.<name>]` to override the dimensions listed below. Percentage values
@@ -768,6 +807,8 @@ it.
   `diagnostic.information`, `diagnostic.hint`, `diagnostic.error_range`
 - Explorer: `explorer.border`, `explorer.title`, `explorer.file`,
   `explorer.directory`, `explorer.executable`, `explorer.hidden`
+- Tab bar: `tabline.fill`, `tabline.active`, `tabline.inactive`,
+  `tabline.indicator`, `tabline.modified`
 - Finder and shared modal lists: `finder.border`, `finder.title`, `finder.text`,
   `finder.prompt`, `finder.query_title`, `finder.dim`, `finder.match_highlight`,
   `finder.selected`, `finder.pinned_bg`, `finder.pinned_marker`,

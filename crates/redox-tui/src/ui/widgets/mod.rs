@@ -12,6 +12,7 @@ pub mod pane;
 pub mod perf;
 pub mod popup;
 pub mod status_bar;
+pub(crate) mod tabline;
 pub mod toast;
 pub mod undo_tree;
 pub mod which_key;

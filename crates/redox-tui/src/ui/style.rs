@@ -373,6 +373,34 @@ impl Default for ExplorerStyle {
     }
 }
 
+/// The buffer tab bar above the editor.
+#[derive(Debug, Clone, Copy)]
+pub struct TablineStyle {
+    pub fill: TextStyle,
+    pub active: TextStyle,
+    pub inactive: TextStyle,
+    pub indicator: TextStyle,
+    pub modified: TextStyle,
+}
+
+impl TablineStyle {
+    pub fn from_theme(theme: BaseTheme) -> Self {
+        Self {
+            fill: TextStyle::new(theme.light_gray, theme.black),
+            active: TextStyle::new(theme.white, theme.bg).bold(),
+            inactive: TextStyle::new(theme.light_gray, theme.black),
+            indicator: TextStyle::new(theme.purple, theme.bg),
+            modified: TextStyle::new(theme.white, Color::Transparent),
+        }
+    }
+}
+
+impl Default for TablineStyle {
+    fn default() -> Self {
+        Self::from_theme(BaseTheme::default())
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct AboutStyle {
     pub width_percent: u16,
@@ -911,6 +939,7 @@ pub struct UiStyle {
     pub which_key: WhichKeyStyle,
     pub diagnostic_inline: DiagnosticInlineStyle,
     pub explorer: ExplorerStyle,
+    pub tabline: TablineStyle,
     pub finder: FinderStyle,
     pub lsp_marketplace: LspMarketplaceStyle,
     pub perf: PerfStyle,
@@ -979,6 +1008,7 @@ impl UiStyle {
             which_key: WhichKeyStyle::from_theme(theme),
             diagnostic_inline: DiagnosticInlineStyle::from_theme(theme),
             explorer: ExplorerStyle::from_theme(theme),
+            tabline: TablineStyle::from_theme(theme),
             finder: FinderStyle::from_theme(theme),
             lsp_marketplace: LspMarketplaceStyle::from_theme(theme),
             perf: PerfStyle::from_theme(theme),
@@ -1238,6 +1268,11 @@ impl UiStyle {
             ("explorer.directory", &mut self.explorer.directory),
             ("explorer.executable", &mut self.explorer.executable),
             ("explorer.hidden", &mut self.explorer.hidden),
+            ("tabline.fill", &mut self.tabline.fill),
+            ("tabline.active", &mut self.tabline.active),
+            ("tabline.inactive", &mut self.tabline.inactive),
+            ("tabline.indicator", &mut self.tabline.indicator),
+            ("tabline.modified", &mut self.tabline.modified),
             ("finder.border", &mut self.finder.border),
             ("finder.title", &mut self.finder.title),
             ("finder.text", &mut self.finder.text),

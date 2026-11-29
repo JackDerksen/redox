@@ -38,6 +38,7 @@ pub(crate) mod mouse;
 mod rain_mode;
 mod resize;
 mod runtime;
+pub(crate) mod tabline;
 pub use explorer::ExplorerPopup;
 use explorer::ExplorerState;
 pub(crate) use explorer::{ExplorerRenderRow, ExplorerRenderRowKind};
@@ -415,6 +416,7 @@ pub struct EditorState {
     about: Option<AboutState>,
     dashboard: Option<dashboard::DashboardState>,
     explorer: Option<ExplorerState>,
+    pub(crate) tabline: crate::config::TablineConfig,
     undo_tree: Option<UndoTreeState>,
     undo_tree_width: Option<SplitSize>,
     finder: Option<FinderState>,
@@ -512,6 +514,7 @@ impl EditorState {
             about: None,
             dashboard: None,
             explorer: None,
+            tabline: crate::config::TablineConfig::default(),
             undo_tree: None,
             undo_tree_width: None,
             finder: None,

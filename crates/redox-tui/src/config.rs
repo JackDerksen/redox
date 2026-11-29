@@ -44,6 +44,7 @@ pub struct Config {
     pub which_key: WhichKeyConfig,
     pub zen: ZenConfig,
     pub save: SaveConfig,
+    pub tabline: TablineConfig,
     pub popups: BTreeMap<String, PopupSize>,
     pub keybindings: BTreeMap<String, BTreeMap<String, String>>,
     pub bind: Vec<BindConfig>,
@@ -73,6 +74,7 @@ impl Default for Config {
             which_key: WhichKeyConfig::default(),
             zen: ZenConfig::default(),
             save: SaveConfig::default(),
+            tabline: TablineConfig::default(),
             popups: BTreeMap::new(),
             keybindings: BTreeMap::new(),
             bind: Vec::new(),
@@ -188,6 +190,13 @@ impl Default for SaveConfig {
             expand_tabs: true,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TablineConfig {
+    pub enabled: bool,
+    pub hide_single_buffer: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

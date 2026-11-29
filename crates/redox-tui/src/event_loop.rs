@@ -49,6 +49,12 @@ pub(crate) fn handle_editor_event(
     if state.handle_pane_resize_mouse(&event) {
         return !state.should_quit;
     }
+    if !state.has_substitute_confirmation() && state.handle_chrome_mouse(&event) {
+        if let Some(key) = state.mouse.pending_key.take() {
+            return handle_editor_event(state, clipboard, key);
+        }
+        return !state.should_quit;
+    }
     if let Event::KeyWithModifiers(key) = &event
         && key.mods == minui::KeyModifiers::ctrl()
     {
@@ -318,6 +324,7 @@ pub(crate) fn reload_runtime_config(
         state.configure_animations(candidate.animations);
         state.icons_enabled = candidate.icons_enabled;
         state.save = candidate.save;
+        state.tabline = candidate.tabline;
         *active_config = candidate;
         *style = candidate_style;
         *active_theme = candidate_theme;

@@ -861,7 +861,7 @@ impl EditorState {
         }
     }
 
-    fn finish_buffer_switch(&mut self, id: BufferId) {
+    pub(super) fn finish_buffer_switch(&mut self, id: BufferId) {
         self.transient_origin_buffer_id = None;
         self.transient_origin_dir = None;
         if self
@@ -877,7 +877,7 @@ impl EditorState {
         self.request_redraw();
     }
 
-    fn command_buffer(&mut self, argument: &str) {
+    pub(super) fn command_buffer(&mut self, argument: &str) {
         match self.resolve_buffer(argument) {
             Ok(id) => {
                 self.sync_active_pane_view();
@@ -888,7 +888,7 @@ impl EditorState {
         }
     }
 
-    fn command_delete_buffer(&mut self, argument: &str, force: bool) {
+    pub(super) fn command_delete_buffer(&mut self, argument: &str, force: bool) {
         let id = match self.resolve_buffer(argument) {
             Ok(id) => id,
             Err(error) => {
@@ -963,6 +963,9 @@ impl EditorState {
     }
 
     pub(super) fn command_buffer_cycle_next(&mut self) {
+        if self.cycle_tab(true) {
+            return;
+        }
         let count = self.session.summaries().len();
         if count <= 1 {
             self.set_status("only one buffer");
@@ -976,6 +979,9 @@ impl EditorState {
     }
 
     pub(super) fn command_buffer_cycle_prev(&mut self) {
+        if self.cycle_tab(false) {
+            return;
+        }
         let count = self.session.summaries().len();
         if count <= 1 {
             self.set_status("only one buffer");

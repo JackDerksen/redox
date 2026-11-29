@@ -3464,7 +3464,7 @@ fn undo_tree_panes_resize_and_remember_width_for_the_session() {
     assert_eq!(preview_rect.width, 33);
 
     state.configure_mouse(true, false, false, 3, 3);
-    state.set_mouse_viewport(0, 100, 21);
+    state.set_mouse_viewport(0, 0, 100, 21);
     for (start_x, start_y, end_x, end_y) in
         [(tree_rect.width, 0, 60, 0), (0, preview_rect.y - 1, 0, 6)]
     {
