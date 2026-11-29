@@ -33,9 +33,20 @@ pub(crate) fn draw_about_popup_view(
     let inner_w = layout.inner_w;
     let left = 2u16.min(inner_w.saturating_sub(1));
     let max_line_w = inner_w.saturating_sub(left);
-    let repo_line = format!("GitHub: {}", popup.repo_url);
-    let crates_line = format!("Crates.io: {}", popup.crates_url);
-    let content_height = about_content_height(max_line_w, &popup.message, &repo_line, &crates_line);
+    let repo_line = format!("{:<13} {}", "GitHub:", popup.repo_url);
+    let crates_line = format!("{:<16} {}", "Crates.io:", popup.crates_url);
+    let site_line = format!("{:<16} {}", "More of my work:", popup.site_url);
+    let muted_text = style
+        .about
+        .text
+        .with_colors(style.theme.light_gray, style.about.text.bg);
+    let content_height = about_content_height(
+        max_line_w,
+        &popup.message,
+        &repo_line,
+        &crates_line,
+        &site_line,
+    );
     let top = layout.inner_h.saturating_sub(content_height) / 2;
 
     write_clipped_line(
@@ -89,7 +100,7 @@ pub(crate) fn draw_about_popup_view(
         &repo_line,
         style.about.text,
     )?;
-    let _ = write_wrapped_block(
+    row = write_wrapped_block(
         &mut view,
         row,
         left,
@@ -97,7 +108,14 @@ pub(crate) fn draw_about_popup_view(
         &crates_line,
         style.about.text,
     )?;
-
+    let _ = write_wrapped_block(
+        &mut view,
+        row.saturating_add(1),
+        left,
+        max_line_w,
+        &site_line,
+        muted_text,
+    )?;
     let status = build_editor_status_bar(state, style);
     status.draw(window)?;
 
@@ -106,13 +124,20 @@ pub(crate) fn draw_about_popup_view(
     Ok(mouse)
 }
 
-fn about_content_height(width: u16, message: &str, repo_line: &str, crates_line: &str) -> u16 {
-    [message, repo_line, crates_line]
+fn about_content_height(
+    width: u16,
+    message: &str,
+    repo_line: &str,
+    crates_line: &str,
+    site_line: &str,
+) -> u16 {
+    [message, repo_line, crates_line, site_line]
         .into_iter()
         .map(|text| wrap_text_to_cells(text, width as usize).len())
         .fold(5u16, |height, lines| {
             height.saturating_add(lines.min(u16::MAX as usize) as u16)
         })
+        .saturating_add(1)
 }
 
 pub fn about_popup_inner_size(term_w: u16, term_h: u16, style: &UiStyle) -> (u16, u16) {

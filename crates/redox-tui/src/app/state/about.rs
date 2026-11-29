@@ -4,6 +4,7 @@ use super::{EditorMode, EditorState};
 
 const ABOUT_REPO_URL: &str = "   github.com/JackDerksen/redox";
 const ABOUT_CRATES_URL: &str = "crates.io/crates/redox-editor";
+const SITE_URL: &str = "viis.dev/projects";
 const ABOUT_MESSAGE: &str = "Thank you for using Redox.\nAn editor made by Jack Derksen.";
 
 #[derive(Debug, Clone)]
@@ -13,6 +14,7 @@ pub struct AboutPopup {
     pub message: String,
     pub repo_url: String,
     pub crates_url: String,
+    pub site_url: String,
 }
 
 #[derive(Debug, Clone)]
@@ -34,6 +36,7 @@ impl EditorState {
             message: ABOUT_MESSAGE.to_string(),
             repo_url: ABOUT_REPO_URL.to_string(),
             crates_url: ABOUT_CRATES_URL.to_string(),
+            site_url: SITE_URL.to_string(),
         })
     }
 
