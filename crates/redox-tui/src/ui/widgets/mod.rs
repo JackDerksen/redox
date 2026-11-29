@@ -11,6 +11,7 @@ pub mod marketplace;
 pub mod pane;
 pub mod perf;
 pub mod popup;
+pub(crate) mod sidebar;
 pub mod status_bar;
 pub(crate) mod tabline;
 pub mod toast;

@@ -453,6 +453,54 @@ Go files (gofmt requires them) and Makefiles (`Makefile`, `makefile`,
 two trailing spaces mark a line break. Neither pass touches `*.tsv`, `*.diff`, or
 `*.patch` files. Both passes edit lines in place, so marks stay where they were.
 
+## Explorer
+
+Redox has two file explorers. `<leader>e`, `:explorer`, and the dashboard's
+explorer entry open the one chosen by `style`.
+
+```toml
+[explorer]
+style = "popup"
+sidebar_width = 30
+sidebar_show_hidden = true
+sidebar_open_on_start = false
+sidebar_follow_current_file = true
+```
+
+| Option | Default | Behaviour |
+| --- | --- | --- |
+| `style` | `"popup"` | `"popup"` opens the editable, oil-style directory popup. `"sidebar"` docks a project tree on the left of the editor. |
+| `sidebar_width` | `30` | Sidebar columns, including its border, from `12`. Drag the border with the mouse to resize it for the session. The editor always keeps at least 20 columns; narrower terminals hide the sidebar. |
+| `sidebar_show_hidden` | `true` | List dotfiles and dot-directories. `.git` is never listed. |
+| `sidebar_open_on_start` | `false` | Open the sidebar, without focus, when Redox starts. Requires `style = "sidebar"`. |
+| `sidebar_follow_current_file` | `true` | Expand the tree to the file shown in the editor and select it whenever the editor switches files. |
+
+The sidebar is rooted at the directory Redox was launched from. `:sidebar`
+toggles it in either style. With `style = "sidebar"`, `<leader>e` opens and
+focuses it, focuses it when it is open, and closes it when it already has focus.
+`Ctrl-w h` from the leftmost split also moves into it, and `Ctrl-w l` moves back.
+While it has focus, the editor dims as it does for the terminal panel, and these
+keys apply:
+
+| Key | Action |
+| --- | --- |
+| `j` / `k`, arrows, `gg`, `G`, `Ctrl-d` / `Ctrl-u` | Move the selection (counts work) |
+| `Enter` / `o` | Open the file, or expand or collapse the directory |
+| `l` / `Right` | Open the file, expand the directory, or step into an expanded one |
+| `h` / `Left` | Collapse the directory, or select the parent |
+| `e` | Open the explorer popup in the selected directory to create, rename, or delete entries |
+| `H` | Show or hide dotfiles for this session |
+| `R` | Re-read the tree from disk |
+| `Esc` | Return focus to the editor |
+| `q` | Close the sidebar |
+
+`:` commands, the finder, `<leader>x`, pin slots, zen, and custom command
+bindings work while the tree has focus; editing keys are ignored. Opening a file
+returns focus to the editor. The tree refreshes after saves and explorer writes,
+and marks files with their Git status and, for open files, their error or
+warning count. With `mouse = true`, click a file to open it, click a directory to
+expand or collapse it, and scroll the tree with the wheel.
+
 ## Tab bar
 
 ```toml
@@ -490,7 +538,7 @@ desc = "Previous tab"
 
 With `mouse = true`, click a tab to switch to it, and click its `×` or
 middle-click it to close it. Closing a tab with unsaved changes is refused, as
-with `:bd`. Zen mode hides the tab bar.
+with `:bd`. Zen mode hides both the tab bar and the sidebar.
 
 ## Popup sizes
 
@@ -806,7 +854,11 @@ it.
 - Inline diagnostics: `diagnostic.error`, `diagnostic.warning`,
   `diagnostic.information`, `diagnostic.hint`, `diagnostic.error_range`
 - Explorer: `explorer.border`, `explorer.title`, `explorer.file`,
-  `explorer.directory`, `explorer.executable`, `explorer.hidden`
+  `explorer.directory`, `explorer.executable`, `explorer.hidden`. The sidebar
+  tree uses these for its entries.
+- Sidebar: `sidebar.title`, `sidebar.guide`, `sidebar.selected`,
+  `sidebar.current`, `sidebar.border`. A transparent `sidebar.selected`
+  foreground keeps each entry's own colour.
 - Tab bar: `tabline.fill`, `tabline.active`, `tabline.inactive`,
   `tabline.indicator`, `tabline.modified`
 - Finder and shared modal lists: `finder.border`, `finder.title`, `finder.text`,

@@ -19,6 +19,7 @@ use crate::ui::helpers::proportional_size;
 use crate::ui::render::LineViewport;
 use crate::ui::text_style::TextStyle;
 use crate::ui::widgets::popup::{MousePopup, PopupLayout, PopupMouseLayout, popup_occludes_cursor};
+use crate::ui::widgets::sidebar::draw_sidebar;
 use crate::ui::widgets::tabline::draw_tabline;
 use crate::ui::{
     STATUS_BAR_HEIGHT_CELLS, UiStyle, build_editor_status_bar, draw_code_actions_popup,
@@ -80,10 +81,12 @@ pub(crate) fn draw_buffer_view(
         state.set_status(format!("could not resize terminal: {error:#}"));
     }
     let editor_height = height.saturating_sub(state.terminal.height(height));
+    state.sync_sidebar();
+    let sidebar_width = state.sidebar_width(viewport_width);
     let tabline_height = state.tabline_height().min(editor_height.saturating_sub(1));
-    let editor_width = viewport_width;
+    let editor_width = viewport_width - sidebar_width;
     state.set_mouse_viewport(
-        origin,
+        origin + sidebar_width,
         tabline_height,
         editor_width,
         editor_height - tabline_height,
@@ -92,7 +95,7 @@ pub(crate) fn draw_buffer_view(
     {
         let mut editor = WindowView {
             window: &mut viewport,
-            x_offset: 0,
+            x_offset: sidebar_width,
             y_offset: tabline_height,
             scroll_x: 0,
             scroll_y: 0,
@@ -104,6 +107,9 @@ pub(crate) fn draw_buffer_view(
             // Keep the separator visible for dashboards and popups too.
             build_editor_status_bar(state, style).draw(&mut editor)?;
         }
+        if state.sidebar_is_focused() && state.mode == crate::app::EditorMode::Normal {
+            hide_cursor(&mut editor);
+        }
     }
     if tabline_height > 0 {
         let tabs = state.tab_entries();
@@ -111,7 +117,7 @@ pub(crate) fn draw_buffer_view(
             style.dimmed_by(style.dim_amount * state.popup_background_dimming(Instant::now()));
         let mut bar = WindowView {
             window: &mut viewport,
-            x_offset: 0,
+            x_offset: sidebar_width,
             y_offset: 0,
             scroll_x: 0,
             scroll_y: 0,
@@ -121,13 +127,36 @@ pub(crate) fn draw_buffer_view(
         let hits = draw_tabline(&tabs, &tab_style, &mut bar)?;
         chrome.tabline = Some((
             ChromeRect {
-                x: origin,
+                x: origin + sidebar_width,
                 y: 0,
                 width: editor_width,
                 height: tabline_height,
             },
             hits,
         ));
+    }
+    if sidebar_width > 0 {
+        let now = Instant::now();
+        let dimming = state
+            .sidebar_focus_dimming(now)
+            .max(state.popup_background_dimming(now));
+        let sidebar_style = style.dimmed_by(style.dim_amount * dimming);
+        let mut sidebar = WindowView {
+            window: &mut viewport,
+            x_offset: 0,
+            y_offset: 0,
+            scroll_x: 0,
+            scroll_y: 0,
+            width: sidebar_width,
+            height: editor_height,
+        };
+        draw_sidebar(state, &sidebar_style, &mut sidebar)?;
+        chrome.sidebar = Some(ChromeRect {
+            x: origin,
+            y: 0,
+            width: sidebar_width,
+            height: editor_height,
+        });
     }
     state.set_mouse_chrome(chrome);
     if state.terminal.is_focused() {

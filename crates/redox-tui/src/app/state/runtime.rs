@@ -100,6 +100,10 @@ impl EditorState {
             self.git
                 .refresh_repo_status_for_dir(&explorer.dir_path, now);
         }
+        if let Some(root) = self.sidebar_root() {
+            let root = root.to_path_buf();
+            self.git.refresh_repo_status_for_dir(&root, now);
+        }
         if self.git.take_changed() {
             self.request_redraw();
         }
@@ -184,6 +188,8 @@ impl EditorState {
             self.explorer
                 .as_ref()
                 .and_then(|explorer| self.git.repo_discovery_deadline(&explorer.dir_path)),
+            self.sidebar_root()
+                .and_then(|root| self.git.repo_discovery_deadline(root)),
             background_pending.then_some(now + BACKGROUND_POLL_INTERVAL),
             self.terminal.needs_polling().then_some(
                 now + if self.terminal.is_visible() {

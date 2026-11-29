@@ -305,6 +305,16 @@ impl EditorState {
     }
 
     pub(super) fn command_open_explorer(&mut self) {
+        if self.explorer_layout() == crate::config::ExplorerLayout::Sidebar
+            && !self.explorer_is_active()
+        {
+            if self.active_buffer_is_surface() && !self.about_is_active() {
+                let _ = self.close_active_surface_buffer_without_quit();
+            }
+            self.mode = EditorMode::Normal;
+            self.command_toggle_sidebar();
+            return;
+        }
         if self.explorer_is_active() {
             let _ = self.close_active_surface_buffer();
             self.mode = EditorMode::Normal;

@@ -373,6 +373,34 @@ impl Default for ExplorerStyle {
     }
 }
 
+/// The docked project tree. Entry text reuses the `explorer.*` roles.
+#[derive(Debug, Clone, Copy)]
+pub struct SidebarStyle {
+    pub title: TextStyle,
+    pub guide: TextStyle,
+    pub selected: TextStyle,
+    pub current: TextStyle,
+    pub border: TextStyle,
+}
+
+impl SidebarStyle {
+    pub fn from_theme(theme: BaseTheme) -> Self {
+        Self {
+            title: TextStyle::new(theme.light_gray, theme.bg).bold(),
+            guide: TextStyle::new(theme.mid_gray, theme.bg),
+            selected: TextStyle::new(Color::Transparent, theme.scope),
+            current: TextStyle::new(theme.purple, theme.bg).bold(),
+            border: TextStyle::new(theme.light_gray, theme.bg),
+        }
+    }
+}
+
+impl Default for SidebarStyle {
+    fn default() -> Self {
+        Self::from_theme(BaseTheme::default())
+    }
+}
+
 /// The buffer tab bar above the editor.
 #[derive(Debug, Clone, Copy)]
 pub struct TablineStyle {
@@ -939,6 +967,7 @@ pub struct UiStyle {
     pub which_key: WhichKeyStyle,
     pub diagnostic_inline: DiagnosticInlineStyle,
     pub explorer: ExplorerStyle,
+    pub sidebar: SidebarStyle,
     pub tabline: TablineStyle,
     pub finder: FinderStyle,
     pub lsp_marketplace: LspMarketplaceStyle,
@@ -1008,6 +1037,7 @@ impl UiStyle {
             which_key: WhichKeyStyle::from_theme(theme),
             diagnostic_inline: DiagnosticInlineStyle::from_theme(theme),
             explorer: ExplorerStyle::from_theme(theme),
+            sidebar: SidebarStyle::from_theme(theme),
             tabline: TablineStyle::from_theme(theme),
             finder: FinderStyle::from_theme(theme),
             lsp_marketplace: LspMarketplaceStyle::from_theme(theme),
@@ -1268,6 +1298,11 @@ impl UiStyle {
             ("explorer.directory", &mut self.explorer.directory),
             ("explorer.executable", &mut self.explorer.executable),
             ("explorer.hidden", &mut self.explorer.hidden),
+            ("sidebar.title", &mut self.sidebar.title),
+            ("sidebar.guide", &mut self.sidebar.guide),
+            ("sidebar.selected", &mut self.sidebar.selected),
+            ("sidebar.current", &mut self.sidebar.current),
+            ("sidebar.border", &mut self.sidebar.border),
             ("tabline.fill", &mut self.tabline.fill),
             ("tabline.active", &mut self.tabline.active),
             ("tabline.inactive", &mut self.tabline.inactive),

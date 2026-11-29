@@ -38,6 +38,7 @@ pub(crate) mod mouse;
 mod rain_mode;
 mod resize;
 mod runtime;
+pub(crate) mod sidebar;
 pub(crate) mod tabline;
 pub use explorer::ExplorerPopup;
 use explorer::ExplorerState;
@@ -130,6 +131,7 @@ struct PaneFocusTransition {
     duration: Duration,
     from: Vec<(PaneId, f32)>,
     terminal_from: f32,
+    sidebar_from: f32,
     popup_from: f32,
 }
 
@@ -416,6 +418,7 @@ pub struct EditorState {
     about: Option<AboutState>,
     dashboard: Option<dashboard::DashboardState>,
     explorer: Option<ExplorerState>,
+    sidebar: sidebar::SidebarState,
     pub(crate) tabline: crate::config::TablineConfig,
     undo_tree: Option<UndoTreeState>,
     undo_tree_width: Option<SplitSize>,
@@ -473,6 +476,7 @@ pub struct EditorState {
     pane_zoomed: bool,
     pane_focus_transition: Option<PaneFocusTransition>,
     terminal_focused: bool,
+    sidebar_focus_dimmed: bool,
     popup_background_dimmed: bool,
     next_pane_id: usize,
     pane_use_tick: u64,
@@ -514,6 +518,7 @@ impl EditorState {
             about: None,
             dashboard: None,
             explorer: None,
+            sidebar: sidebar::SidebarState::default(),
             tabline: crate::config::TablineConfig::default(),
             undo_tree: None,
             undo_tree_width: None,
@@ -571,6 +576,7 @@ impl EditorState {
             pane_zoomed: false,
             pane_focus_transition: None,
             terminal_focused: false,
+            sidebar_focus_dimmed: false,
             popup_background_dimmed: false,
             next_pane_id: 1,
             pane_use_tick: 1,
@@ -1145,7 +1151,10 @@ impl EditorState {
             self.refresh_active_split_viewport_size();
         } else if direction == SplitDirection::Down && self.terminal.is_visible() {
             self.close_completion();
+            self.unfocus_sidebar();
             self.terminal.set_focused(true);
+        } else if direction == SplitDirection::Left && self.sidebar_is_visible() {
+            self.focus_sidebar();
         }
     }
 
@@ -1223,6 +1232,7 @@ impl EditorState {
     /// The dimming a pane settles at once any focus fade has finished.
     pub(crate) fn resting_pane_focus_dimming(&self, pane_id: PaneId) -> f32 {
         if !self.terminal_focused
+            && !self.sidebar_focus_dimmed
             && !self.popup_background_dimmed
             && self.pane_draws_as_active(pane_id)
         {
@@ -1241,6 +1251,16 @@ impl EditorState {
             })
     }
 
+    /// The sidebar recedes like the terminal panel while the editor has focus.
+    pub(crate) fn sidebar_focus_dimming(&self, now: Instant) -> f32 {
+        let target = if self.sidebar_focus_dimmed { 0.0 } else { 1.0 };
+        self.pane_focus_transition
+            .as_ref()
+            .map_or(target, |transition| {
+                transition.interpolate(transition.sidebar_from, target, now)
+            })
+    }
+
     fn start_pane_focus_transition(&mut self, now: Instant) {
         let duration = self.animations.duration(self.animations.focus_fade_ms);
         self.pane_focus_transition = (!duration.is_zero()).then(|| PaneFocusTransition {
@@ -1252,6 +1272,7 @@ impl EditorState {
                 .map(|pane| (pane.id, self.pane_focus_dimming(pane.id, now)))
                 .collect(),
             terminal_from: self.terminal_focus_dimming(now),
+            sidebar_from: self.sidebar_focus_dimming(now),
             popup_from: self.popup_background_dimming(now),
         });
     }
@@ -1271,13 +1292,18 @@ impl EditorState {
 
     pub(crate) fn sync_focus(&mut self, now: Instant) {
         let focused = self.terminal.is_focused();
+        let sidebar_focused = self.sidebar_is_focused() && self.mode == EditorMode::Normal;
         let popup_dimmed = (self.mode.has_popup_overlay() && self.substitute_preview().is_none())
             || self.explorer_is_active()
             || self.about_is_active()
             || self.which_key_popup(now).is_some();
-        if focused != self.terminal_focused || popup_dimmed != self.popup_background_dimmed {
+        if focused != self.terminal_focused
+            || sidebar_focused != self.sidebar_focus_dimmed
+            || popup_dimmed != self.popup_background_dimmed
+        {
             self.start_pane_focus_transition(now);
             self.terminal_focused = focused;
+            self.sidebar_focus_dimmed = sidebar_focused;
             self.popup_background_dimmed = popup_dimmed;
             self.request_redraw();
         }
@@ -1920,8 +1946,10 @@ impl EditorState {
         }
     }
 
+    /// Called after Redox writes to disk: saves, reloads, and explorer edits.
     pub fn mark_git_repo_statuses_stale(&mut self) {
         self.git.mark_all_repo_statuses_stale();
+        self.refresh_sidebar_listings();
     }
 
     fn apply_analysis_result(&mut self, result: analysis::AnalysisResult) {

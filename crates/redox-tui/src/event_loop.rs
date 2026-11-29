@@ -112,6 +112,7 @@ pub(crate) fn handle_editor_event(
     }
     state.begin_log_input(&event);
     let keep_running = handle_editor_event_inner(state, clipboard, event);
+    state.sync_sidebar();
     state.finish_log_input();
     keep_running
 }
@@ -125,6 +126,10 @@ pub(crate) fn handle_editor_event_inner(
         if let Some(key) = state.mouse.pending_key.take() {
             return handle_editor_event_inner(state, clipboard, key);
         }
+        return !state.should_quit;
+    }
+    if state.handle_sidebar_key(&event) {
+        state.log_event("sidebar_input", serde_json::Value::Null);
         return !state.should_quit;
     }
     if state.handle_dashboard_event(&event) {
@@ -324,6 +329,7 @@ pub(crate) fn reload_runtime_config(
         state.configure_animations(candidate.animations);
         state.icons_enabled = candidate.icons_enabled;
         state.save = candidate.save;
+        state.configure_explorer(candidate.explorer);
         state.tabline = candidate.tabline;
         *active_config = candidate;
         *style = candidate_style;

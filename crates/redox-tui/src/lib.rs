@@ -59,6 +59,7 @@ pub fn run() -> anyhow::Result<()> {
     state.configure_animations(config.animations);
     state.icons_enabled = config.icons_enabled;
     state.save = config.save;
+    state.configure_explorer(config.explorer);
     state.tabline = config.tabline;
     state.configure(
         input,
@@ -73,6 +74,11 @@ pub fn run() -> anyhow::Result<()> {
     }
     if launch_empty {
         state.open_dashboard();
+    }
+    if config.explorer.style == config::ExplorerLayout::Sidebar
+        && config.explorer.sidebar_open_on_start
+    {
+        state.open_sidebar(false);
     }
     if let Err(error) = logging_result {
         state.set_status(format!("could not enable logging: {error}"));

@@ -58,6 +58,16 @@ show_toast = true # "zen" / "standard" when toggled
 trim_trailing_whitespace = true
 expand_tabs = true # Leading tabs become spaces at the detected indentation width
 
+# <leader>e and :explorer open the explorer chosen here. "popup" is the editable,
+# oil-style directory popup; "sidebar" is a project tree docked on the left.
+# :sidebar toggles the tree in either style.
+[explorer]
+style = "popup" # "popup" or "sidebar"
+sidebar_width = 30 # Columns, including the border; at least 12
+sidebar_show_hidden = true # Dotfiles; press H in the tree to toggle for the session
+sidebar_open_on_start = false # Only with style = "sidebar"
+sidebar_follow_current_file = true # Reveal and select the file shown in the editor
+
 # A tab per open file above the editor. :bn and :bp follow tab order while enabled.
 [tabline]
 enabled = false
@@ -254,6 +264,11 @@ punctuation_special = "#b4d4cf"
 "explorer.directory" = "#7e98e8"
 "explorer.executable" = "#7fa563"
 "explorer.hidden" = "#606079"
+"sidebar.title" = { fg = "#c3c3d5", bold = true }
+"sidebar.guide" = "#333738"
+"sidebar.selected" = { fg = "transparent", bg = "#252530" }
+"sidebar.current" = { fg = "#bb9dbd", bold = true }
+"sidebar.border" = "#878787"
 "tabline.fill" = { fg = "#878787", bg = "#1c1c24" }
 "tabline.active" = { fg = "#cdcdcd", bg = "#141415", bold = true }
 "tabline.inactive" = { fg = "#878787", bg = "#1c1c24" }

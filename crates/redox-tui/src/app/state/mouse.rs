@@ -41,9 +41,10 @@ pub(crate) struct MouseState {
     chrome: ChromeMouse,
 }
 
-/// Screen areas outside the editor that take clicks, such as the tab bar.
+/// Screen areas outside the editor that take clicks: the sidebar and tab bar.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct ChromeMouse {
+    pub(crate) sidebar: Option<ChromeRect>,
     pub(crate) tabline: Option<(ChromeRect, Vec<crate::ui::widgets::tabline::TabHit>)>,
 }
 
@@ -196,8 +197,16 @@ impl EditorState {
                 if button != MouseButton::Left {
                     return false;
                 }
+                let sidebar_border = self.mouse.chrome.sidebar.filter(|area| {
+                    area.width > 0
+                        && x == area.x + area.width - 1
+                        && y >= area.y
+                        && y < area.y + area.height
+                });
                 let target = if self.terminal.separator_contains(x, y) {
                     Some(ResizeTarget::Terminal)
+                } else if let Some(area) = sidebar_border {
+                    Some(ResizeTarget::Sidebar(area.x))
                 } else if self.mouse_editor_is_visible()
                     && !self
                         .mouse
@@ -237,6 +246,7 @@ impl EditorState {
                 };
                 let (column, row) = match target {
                     ResizeTarget::Terminal => (x.saturating_sub(self.mouse.origin), y),
+                    ResizeTarget::Sidebar(_) => (x, y),
                     ResizeTarget::Editor(_) => (
                         x.saturating_sub(self.mouse.origin),
                         y.saturating_sub(self.mouse.top),
@@ -273,7 +283,7 @@ impl EditorState {
         self.mouse.chrome = chrome;
     }
 
-    /// Handles the pointer over the tab bar. Popups over the editor
+    /// Handles the pointer over the sidebar and tab bar. Popups over the editor
     /// keep the pointer while open, and editor drags continue across them.
     pub(crate) fn handle_chrome_mouse(&mut self, event: &Event) -> bool {
         if !self.mouse.enabled || !crate::input::is_mouse_event(event) {
@@ -306,6 +316,7 @@ impl EditorState {
             | Event::MouseScrollHorizontal { x, y, .. } => (x, y),
             _ => return false,
         };
+        let sidebar = self.mouse.chrome.sidebar.filter(|area| area.contains(x, y));
         let tabline = self
             .mouse
             .chrome
@@ -318,23 +329,49 @@ impl EditorState {
                     .find(|hit| local >= hit.x && local < hit.x + hit.width)
                     .map(|hit| (*hit, local == hit.close_x))
             });
-        if tabline.is_none() {
+        if sidebar.is_none() && tabline.is_none() {
+            if matches!(event, Event::MouseClick { .. }) {
+                self.unfocus_sidebar();
+            }
             return false;
         }
         self.mouse.last_click = None;
-        if let Event::MouseClick { button, .. } = *event
-            && let Some(Some((hit, on_close))) = tabline
-        {
-            if self.mode != EditorMode::Normal {
-                let (width, height) = self.viewport_size();
-                self.apply_input(InputAction::SetMode(EditorMode::Normal), width, height);
+        match *event {
+            Event::MouseClick { button, .. } => {
+                if let Some(area) = sidebar {
+                    if button == MouseButton::Left {
+                        let row = y - area.y;
+                        if row < crate::app::state::sidebar::SIDEBAR_HEADER_ROWS {
+                            self.focus_sidebar();
+                        } else {
+                            let index = self.sidebar_scroll_offset()
+                                + usize::from(
+                                    row - crate::app::state::sidebar::SIDEBAR_HEADER_ROWS,
+                                );
+                            self.click_sidebar_row(index);
+                        }
+                    }
+                } else if let Some(Some((hit, on_close))) = tabline {
+                    if self.mode != EditorMode::Normal {
+                        let (width, height) = self.viewport_size();
+                        self.apply_input(InputAction::SetMode(EditorMode::Normal), width, height);
+                    }
+                    match button {
+                        MouseButton::Left if on_close => self.close_tab(hit.id),
+                        MouseButton::Left => {
+                            self.unfocus_sidebar();
+                            self.switch_to_tab(hit.id);
+                        }
+                        MouseButton::Middle => self.close_tab(hit.id),
+                        _ => {}
+                    }
+                }
             }
-            match button {
-                MouseButton::Left if on_close => self.close_tab(hit.id),
-                MouseButton::Left => self.switch_to_tab(hit.id),
-                MouseButton::Middle => self.close_tab(hit.id),
-                _ => {}
+            Event::MouseScroll { delta, .. } if sidebar.is_some() => {
+                let distance = self.mouse.scroll_distance(false, delta);
+                self.scroll_sidebar(distance);
             }
+            _ => {}
         }
         self.request_redraw();
         true

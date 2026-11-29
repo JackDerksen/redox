@@ -1,5 +1,6 @@
 mod chrome;
 mod mouse;
+mod sidebar;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;

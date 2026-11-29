@@ -205,6 +205,17 @@ const COMMANDS: &[CommandDefinition] = &[
         run: |state, _| state.command_open_explorer(),
     },
     CommandDefinition {
+        names: &["sidebar"],
+        editor_context: |_, _| true,
+        run: |state, argument| {
+            if argument.is_empty() {
+                state.command_toggle_sidebar();
+            } else {
+                state.set_status("usage: sidebar");
+            }
+        },
+    },
+    CommandDefinition {
         names: &["ls"],
         editor_context: |_, _| false,
         run: |state, _| state.command_list_buffers(),
