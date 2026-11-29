@@ -3,7 +3,9 @@
 //! Entries are matched by name within each listed directory, as in the explorer
 //! popup: a missing and an added name between the same neighbours are a rename.
 //! A name that disappears from one directory and appears in another, uniquely,
-//! is a move. Everything else is a creation or a confirmed deletion.
+//! is a move. Everything else is a creation or a confirmed deletion, except
+//! that a new line put from yanked tree lines copies the entry it was yanked
+//! from.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
@@ -33,6 +35,12 @@ pub(crate) enum TreeOp {
     },
     Create {
         path: PathBuf,
+        is_dir: bool,
+    },
+    /// A copy of an entry, contents and all.
+    Copy {
+        from: PathBuf,
+        to: PathBuf,
         is_dir: bool,
     },
 }
@@ -423,6 +431,53 @@ impl Planner<'_> {
     }
 }
 
+/// Turns the creation of each put copy into a copy of its source. `copies`
+/// pairs a yanked entry with where a put line of it was, newest last.
+pub(crate) fn apply_copies(plan: &mut TreePlan, copies: &[(PathBuf, PathBuf)]) {
+    if copies.is_empty() {
+        return;
+    }
+    for op in &mut plan.ops {
+        let TreeOp::Create { path, is_dir } = op else {
+            continue;
+        };
+        let source = copies.iter().rev().find(|(from, to)| {
+            to == path && fs::symlink_metadata(from).is_ok_and(|meta| meta.is_dir() == *is_dir)
+        });
+        if let Some((from, _)) = source {
+            *op = TreeOp::Copy {
+                from: from.clone(),
+                to: path.clone(),
+                is_dir: *is_dir,
+            };
+        }
+    }
+    // A copied directory brings its contents, so their lines need nothing more.
+    let copied: Vec<(PathBuf, PathBuf)> = plan
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            TreeOp::Copy {
+                from,
+                to,
+                is_dir: true,
+            } => Some((from.clone(), to.clone())),
+            _ => None,
+        })
+        .collect();
+    plan.ops.retain(|op| {
+        let (TreeOp::Create { path, .. } | TreeOp::Copy { to: path, .. }) = op else {
+            return true;
+        };
+        !copied.iter().any(|(from, to)| {
+            path != to
+                && path
+                    .strip_prefix(to)
+                    .is_ok_and(|inner| fs::symlink_metadata(from.join(inner)).is_ok())
+        })
+    });
+}
+
 fn validate(plan: &TreePlan, root: &Path) -> anyhow::Result<()> {
     let label = |path: &Path| relative_label(root, path);
     let vacated: Vec<&Path> = plan
@@ -431,7 +486,7 @@ fn validate(plan: &TreePlan, root: &Path) -> anyhow::Result<()> {
         .filter_map(|op| match op {
             TreeOp::Move { from, .. } => Some(from.as_path()),
             TreeOp::Delete { path, .. } => Some(path.as_path()),
-            TreeOp::Create { .. } => None,
+            TreeOp::Create { .. } | TreeOp::Copy { .. } => None,
         })
         .collect();
     let mut claimed = HashSet::new();
@@ -439,6 +494,12 @@ fn validate(plan: &TreePlan, root: &Path) -> anyhow::Result<()> {
         let (target, source) = match op {
             TreeOp::Move { from, to, .. } => (to, Some(from)),
             TreeOp::Create { path, .. } => (path, None),
+            TreeOp::Copy { from, to, .. } => {
+                if fs::symlink_metadata(from).is_err() {
+                    anyhow::bail!("'{}' no longer exists", label(from));
+                }
+                (to, None)
+            }
             TreeOp::Delete { .. } => continue,
         };
         if !claimed.insert(target.clone()) {
@@ -507,6 +568,37 @@ pub(crate) fn delete_confirmation_lines(
             format!(" …and {}{more} more", total - DELETE_TARGET_DISPLAY_LIMIT),
             StatusMessageStyle::Dim,
         ));
+    }
+    // Moves happen in the same write, so they are shown before it is confirmed.
+    let mut moves: Vec<String> = plan
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            TreeOp::Move { from, to, is_dir } if from != to => Some(format!(
+                "{} -> {}",
+                label_entry(root, from, *is_dir),
+                label_entry(root, to, *is_dir)
+            )),
+            _ => None,
+        })
+        .collect();
+    if !moves.is_empty() {
+        moves.sort_by_key(|line| line.to_lowercase());
+        let count = moves.len();
+        let noun = if count == 1 { "move" } else { "moves" };
+        lines.push((format!("and {count} {noun}:"), StatusMessageStyle::Normal));
+        lines.extend(
+            moves
+                .into_iter()
+                .take(DELETE_TARGET_DISPLAY_LIMIT)
+                .map(|line| (format!(" {line}"), StatusMessageStyle::Normal)),
+        );
+        if count > DELETE_TARGET_DISPLAY_LIMIT {
+            lines.push((
+                format!(" …and {} more", count - DELETE_TARGET_DISPLAY_LIMIT),
+                StatusMessageStyle::Dim,
+            ));
+        }
     }
     lines.push(("press y".to_string(), StatusMessageStyle::Dim));
     lines
@@ -601,6 +693,18 @@ fn apply_steps(
     root: &Path,
     journal: &mut Vec<ExplorerUndoStep>,
 ) -> anyhow::Result<Vec<(PathBuf, PathBuf, bool)>> {
+    // Copies are taken first, while every source is where it was, and are
+    // then placed like moved entries.
+    let mut placements: Vec<(PathBuf, Option<PathBuf>, bool)> = Vec::new();
+    for (index, op) in plan.ops.iter().enumerate() {
+        let TreeOp::Copy { from, to, is_dir } = op else {
+            continue;
+        };
+        let temporary = temporary_path(root, &format!("copy_{index}"))?;
+        journal.push(ExplorerUndoStep::Copied(temporary.clone()));
+        copy_entry(from, &temporary)?;
+        placements.push((to.clone(), Some(temporary), *is_dir));
+    }
     let mut sources: Vec<(&Path, Option<&Path>, bool)> = plan
         .ops
         .iter()
@@ -614,13 +718,9 @@ fn apply_steps(
         .collect();
     sources.sort_by_key(|(path, _, _)| std::cmp::Reverse(depth(path)));
 
-    let mut placements: Vec<(PathBuf, Option<PathBuf>, bool)> = Vec::new();
     let mut staged_deletions = Vec::new();
     for (index, (source, target, is_dir)) in sources.into_iter().enumerate() {
-        let temporary = (0..10_000)
-            .map(|attempt| root.join(format!(".redox_tree_tmp_{index}_{attempt}")))
-            .find(|candidate| fs::symlink_metadata(candidate).is_err())
-            .ok_or_else(|| anyhow::anyhow!("failed to allocate a temporary path"))?;
+        let temporary = temporary_path(root, &index.to_string())?;
         move_entry(source, &temporary, journal)?;
         match target {
             Some(target) => placements.push((target.to_path_buf(), Some(temporary), is_dir)),
@@ -665,6 +765,34 @@ fn apply_steps(
     Ok(staged_deletions)
 }
 
+fn temporary_path(root: &Path, tag: &str) -> anyhow::Result<PathBuf> {
+    (0..10_000)
+        .map(|attempt| root.join(format!(".redox_tree_tmp_{tag}_{attempt}")))
+        .find(|candidate| fs::symlink_metadata(candidate).is_err())
+        .ok_or_else(|| anyhow::anyhow!("failed to allocate a temporary path"))
+}
+
+/// Copies `from` to `to`, a directory with everything in it. Symlinks are
+/// copied as links, never followed.
+fn copy_entry(from: &Path, to: &Path) -> anyhow::Result<()> {
+    let kind = fs::symlink_metadata(from)?.file_type();
+    if kind.is_dir() {
+        fs::create_dir(to)?;
+        for entry in fs::read_dir(from)? {
+            let entry = entry?;
+            copy_entry(&entry.path(), &to.join(entry.file_name()))?;
+        }
+    } else if kind.is_symlink() {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(fs::read_link(from)?, to)?;
+        #[cfg(not(unix))]
+        fs::copy(from, to)?;
+    } else {
+        fs::copy(from, to)?;
+    }
+    Ok(())
+}
+
 /// The same changes in the shape the explorer's summary and session sync use.
 pub(crate) fn applied_changes(
     plan: &TreePlan,
@@ -701,6 +829,15 @@ pub(crate) fn applied_changes(
                 changes.created_entries.push(AppliedExplorerEntryChange {
                     name: relative_label(root, path),
                     path: path.clone(),
+                    is_dir: *is_dir,
+                })
+            }
+            TreeOp::Copy { from, to, is_dir } => {
+                changes.copied_entries.push(AppliedExplorerRename {
+                    old_name: relative_label(root, from),
+                    new_name: relative_label(root, to),
+                    old_path: from.clone(),
+                    new_path: to.clone(),
                     is_dir: *is_dir,
                 })
             }
@@ -800,6 +937,32 @@ mod tests {
             is_dir: true
         }));
         assert_eq!(ops.len(), 2, "{ops:?}");
+    }
+
+    #[test]
+    fn the_delete_confirmation_lists_moves_too() {
+        let (_directory, root) = project();
+        let ops = plan(&root, &["docs"], "guide.md\nsrc/\nREADME.md\na.txt");
+        let lines: Vec<String> = delete_confirmation_lines(
+            &TreePlan {
+                ops,
+                origins: Vec::new(),
+            },
+            &root,
+        )
+        .into_iter()
+        .map(|(line, _)| line)
+        .collect();
+        assert_eq!(
+            lines,
+            [
+                "confirm deletion of 1 entry:",
+                " docs/",
+                "and 1 move:",
+                " docs/guide.md -> guide.md",
+                "press y"
+            ]
+        );
     }
 
     #[test]

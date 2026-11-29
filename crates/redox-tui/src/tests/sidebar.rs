@@ -242,11 +242,11 @@ fn tree_edits_reshape_live_and_write_on_save() {
     let rows = state.sidebar_rows_for_test();
     let lib = rows.iter().find(|(_, name, _)| name == "lib.rs").unwrap();
     assert_eq!(lib.0, 1, "{rows:?}");
-    // Move: indenting `.env` under `src` nests it there before anything is written.
+    // Move: putting `.env` below `main.rs` nests it in `src` before anything is written.
     select(&mut state, ".env");
     keys(&mut state, "dd");
     select(&mut state, "main.rs");
-    keys(&mut state, "p>>");
+    keys(&mut state, "p");
     let rows = state.sidebar_rows_for_test();
     let env = rows.iter().find(|(_, name, _)| name == ".env").unwrap();
     assert_eq!(env.0, 1, "{rows:?}");
@@ -301,6 +301,170 @@ fn deleting_lines_asks_before_removing_files() {
     keys(&mut state, "y");
     assert!(!root.join("docs").exists());
     assert!(!names(&mut state).contains(&"docs".to_string()));
+}
+
+#[test]
+fn deleting_an_open_directory_takes_its_contents() {
+    let _lock = lock();
+    let directory = project();
+    let root = fs::canonicalize(directory.path()).unwrap();
+    let mut state = sidebar_state(directory.path(), "README.md", SidebarPosition::Left);
+    keys(&mut state, " e");
+    select(&mut state, "src");
+    keys(&mut state, "\n");
+    keys(&mut state, "dd");
+    // Its contents are not left behind for `docs/` to take in.
+    assert_eq!(state.sidebar_text_for_test(), "docs/\n.env\nREADME.md");
+    keys(&mut state, ":w\n");
+    let prompt = state.status_msg.clone().unwrap_or_default();
+    assert!(prompt.contains("src/main.rs"), "{prompt}");
+    assert!(!prompt.contains("docs/"), "{prompt}");
+    keys(&mut state, "y");
+    assert!(!root.join("src").exists());
+    assert!(root.join("docs").is_dir());
+    assert!(fs::read_dir(root.join("docs")).unwrap().next().is_none());
+}
+
+#[test]
+fn put_lines_move_directories_with_their_contents() {
+    let _lock = lock();
+    let directory = project();
+    let root = fs::canonicalize(directory.path()).unwrap();
+    let mut state = sidebar_state(directory.path(), "README.md", SidebarPosition::Left);
+    keys(&mut state, " e");
+    select(&mut state, "src");
+    keys(&mut state, "\ndd");
+    select(&mut state, "docs");
+    // `p` below a closed directory sits beside it; `>>` then nests all of it.
+    keys(&mut state, "p");
+    assert_eq!(
+        state.sidebar_text_for_test(),
+        "docs/\nsrc/\n  app/\n  main.rs\n.env\nREADME.md"
+    );
+    keys(&mut state, ">>");
+    assert_eq!(
+        state.sidebar_text_for_test(),
+        "docs/\n  src/\n    app/\n    main.rs\n.env\nREADME.md"
+    );
+    // Each step undoes whole.
+    keys(&mut state, "u");
+    assert_eq!(
+        state.sidebar_text_for_test(),
+        "docs/\nsrc/\n  app/\n  main.rs\n.env\nREADME.md"
+    );
+    keys(&mut state, ">>:w\n");
+    assert_eq!(
+        fs::read_to_string(root.join("docs/src/main.rs")).unwrap(),
+        "fn main() {}\n"
+    );
+    assert!(root.join("docs/src/app/mod.rs").is_file());
+    assert!(!root.join("src").exists());
+}
+
+#[test]
+fn yanked_lines_put_elsewhere_copy_their_entries() {
+    let _lock = lock();
+    let directory = project();
+    let root = fs::canonicalize(directory.path()).unwrap();
+    let mut state = sidebar_state(directory.path(), "README.md", SidebarPosition::Left);
+    keys(&mut state, " e");
+    select(&mut state, "src");
+    keys(&mut state, "\n");
+    // A file put inside `src/` and renamed copies README.md under the new name.
+    select(&mut state, "README.md");
+    keys(&mut state, "yy");
+    select(&mut state, "main.rs");
+    keys(&mut state, "pciwGUIDE\x1b");
+    // A directory put beside itself under another name copies all of it.
+    select(&mut state, "src");
+    keys(&mut state, "yy");
+    select(&mut state, "README.md");
+    keys(&mut state, "pcwlib\x1b");
+    assert_eq!(
+        state.sidebar_text_for_test(),
+        "docs/\nsrc/\n  app/\n  main.rs\n  GUIDE.md\n.env\nREADME.md\nlib/\n  app/\n  main.rs\n  GUIDE.md"
+    );
+    keys(&mut state, ":w\n");
+    let status = state.status_msg.clone().unwrap_or_default();
+    assert!(status.contains("copied"), "{status}");
+    assert_eq!(
+        fs::read_to_string(root.join("src/GUIDE.md")).unwrap(),
+        "# Project\nsecond line\n"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("lib/app/mod.rs")).unwrap(),
+        "pub mod state;\n"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("lib/GUIDE.md")).unwrap(),
+        "# Project\nsecond line\n"
+    );
+    assert!(root.join("README.md").is_file());
+    assert!(root.join("src/main.rs").is_file());
+}
+
+#[test]
+fn cutting_and_putting_twice_copies_and_removes_the_original() {
+    let _lock = lock();
+    let directory = project();
+    let root = fs::canonicalize(directory.path()).unwrap();
+    let mut state = sidebar_state(directory.path(), "README.md", SidebarPosition::Left);
+    keys(&mut state, " e");
+    select(&mut state, "src");
+    keys(&mut state, "\n");
+    select(&mut state, "README.md");
+    keys(&mut state, "dd");
+    select(&mut state, "main.rs");
+    keys(&mut state, "p");
+    select(&mut state, "docs");
+    keys(&mut state, "p:w\ny");
+    for copy in ["src/README.md", "README.md"] {
+        assert_eq!(
+            fs::read_to_string(root.join(copy)).unwrap(),
+            "# Project\nsecond line\n",
+            "{copy}"
+        );
+    }
+}
+
+#[test]
+fn moving_lines_carries_entries_into_and_out_of_directories() {
+    let _lock = lock();
+    let directory = project();
+    let root = fs::canonicalize(directory.path()).unwrap();
+    let mut state = sidebar_state(directory.path(), "README.md", SidebarPosition::Left);
+    keys(&mut state, " e");
+    select(&mut state, "src");
+    keys(&mut state, "\n");
+    // `K` takes `.env` up past `main.rs`, into `src/`.
+    select(&mut state, ".env");
+    keys(&mut state, "VK\x1b");
+    assert_eq!(
+        state.sidebar_text_for_test(),
+        "docs/\nsrc/\n  app/\n  .env\n  main.rs\nREADME.md"
+    );
+    // `J` takes `src/` and everything in it down past `README.md`.
+    select(&mut state, "src");
+    keys(&mut state, "VJ");
+    assert_eq!(
+        state.sidebar_text_for_test(),
+        "docs/\nREADME.md\nsrc/\n  app/\n  .env\n  main.rs"
+    );
+    assert_eq!(
+        state.sidebar_selected_name_for_test().as_deref(),
+        Some("src")
+    );
+    keys(&mut state, "\x1bu");
+    assert_eq!(
+        state.sidebar_text_for_test(),
+        "docs/\nsrc/\n  app/\n  .env\n  main.rs\nREADME.md"
+    );
+    keys(&mut state, ":w\n");
+    assert_eq!(
+        fs::read_to_string(root.join("src/.env")).unwrap(),
+        "KEY=value\n"
+    );
+    assert!(!root.join(".env").exists());
 }
 
 #[test]

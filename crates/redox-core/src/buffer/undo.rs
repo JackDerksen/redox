@@ -442,6 +442,49 @@ impl UndoHistory {
         true
     }
 
+    /// Folds a follow-up change into the newest edit, so one undo reverts
+    /// both. `current_buffer` is the text the newest edit produced, and
+    /// `after_buffer` the text it should produce instead. Only an edit with
+    /// nothing redone on top of it can be amended. When the amended edit
+    /// would change nothing, it is dropped from the history.
+    pub fn amend_current(
+        &mut self,
+        current_buffer: &TextBuffer,
+        after_buffer: &TextBuffer,
+        after_cursor: Pos,
+    ) -> bool {
+        let Some(node) = self.nodes.get_mut(self.current) else {
+            return false;
+        };
+        if !node.children.is_empty() {
+            return false;
+        }
+        let Some(record) = node.record.as_mut() else {
+            return false;
+        };
+        let mut base = current_buffer.clone();
+        base.apply_edit(record.diff.reverse_edit());
+        let parent = node.parent;
+        let Some(diff) = TextDiff::between(&base, after_buffer) else {
+            let newest = self.current + 1 == self.nodes.len();
+            let Some(parent) = parent.filter(|_| newest) else {
+                return false;
+            };
+            self.nodes.pop();
+            self.nodes[parent]
+                .children
+                .retain(|child| *child != self.current);
+            self.current = parent;
+            self.clear_coalesce();
+            return true;
+        };
+        record.diff = diff;
+        record.after_cursor = after_cursor;
+        record.mark_positions.clear();
+        self.clear_coalesce();
+        true
+    }
+
     fn push_record(&mut self, parent: UndoNodeId, record: UndoRecord) {
         let id = self.nodes.len();
         let sequence = self.next_sequence;
@@ -742,6 +785,32 @@ mod tests {
             (diff.start_char, diff.deleted.as_str()),
             (before.len_chars(), "end")
         );
+    }
+
+    #[test]
+    fn amending_folds_a_follow_up_into_the_newest_edit() {
+        let mut history = UndoHistory::default();
+        let mut buffer = TextBuffer::from_text("one\n");
+        edit(&mut history, &mut buffer, "two\n");
+        let amended = TextBuffer::from_text("one\n  two\n");
+        assert!(history.amend_current(&buffer, &amended, Pos::new(1, 2)));
+        buffer = amended;
+        assert_eq!(history.tree_entries().len(), 2);
+        assert_eq!(history.undo(&mut buffer), Some(Pos::zero()));
+        assert_eq!(buffer.to_string(), "one\n");
+        assert_eq!(history.redo(&mut buffer), Some(Pos::new(1, 2)));
+        assert_eq!(buffer.to_string(), "one\n  two\n");
+
+        // An amendment back to where the edit began drops it.
+        edit(&mut history, &mut buffer, "three\n");
+        let parent = TextBuffer::from_text("one\n  two\n");
+        assert!(history.amend_current(&buffer, &parent, Pos::zero()));
+        buffer = parent;
+        assert_eq!(history.tree_entries().len(), 2);
+
+        // An edit with a redo branch above it stays as it was.
+        history.undo(&mut buffer);
+        assert!(!history.amend_current(&buffer, &TextBuffer::from_text("x"), Pos::zero()));
     }
 
     #[test]

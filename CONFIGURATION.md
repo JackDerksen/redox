@@ -533,8 +533,18 @@ expanded folders:
 - add a line to create a file, or a directory when it ends in `/`;
 - move a line, or change its indentation, to move the entry into another
   directory (a name that leaves one folder and appears in another moves);
-- delete a line to delete the entry. `:w` lists everything that will be deleted
-  and waits for `y`.
+- delete a line to delete the entry. `:w` lists everything that will be deleted,
+  and any moves made in the same write, and waits for `y`;
+- yank lines and put them elsewhere to copy the entries, contents and all, even
+  if a put line is renamed before `:w`.
+
+A directory's line carries its listed contents: deleting or yanking it takes
+the lines inside, `>>` and `<<` shift them with it, and visual `J` and `K` move
+them along. Lines put with `p` or `P`, or moved with `J` and `K`, are
+reindented to sit where they land: `p` below an expanded directory puts them
+inside it, `P` puts them beside the line below, and a move keeps their depth
+where the tree allows it. Delete a directory's line and put it elsewhere to move
+the directory with everything in it.
 
 If any step fails, the changes already made are rolled back. A `●` after the
 project name marks unsaved edits. `:q` and `:wq` close the sidebar, and `:q`
@@ -547,7 +557,7 @@ meanings:
 | `-` | Move to the containing directory and collapse it |
 | `o` / `O` | Start a new entry below or above. Below an expanded directory, it starts inside it |
 | `g.` | Show or hide dotfiles for this session |
-| `:w` | Apply renames, creations, moves, and deletions |
+| `:w` | Apply renames, creations, moves, copies, and deletions |
 | `y` | Confirm the deletions listed by `:w` |
 | `Esc` | Return focus to the editor (in normal mode) |
 | `:q` | Close the sidebar |

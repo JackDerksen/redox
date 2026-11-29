@@ -5,6 +5,7 @@
 //! its buffer becomes the active buffer for the length of each key, then the
 //! editor's file is restored, so panes, tabs, and the status bar keep showing it.
 
+mod edit;
 mod plan;
 pub(crate) mod tree;
 
@@ -61,6 +62,18 @@ pub(crate) struct SidebarState {
     swap: Option<BufferId>,
     /// The tree buffer's undo position and node count when the key began.
     undo_before: Option<(usize, usize)>,
+    /// The tree's lines and selection when the key began.
+    lines_before: Option<edit::Before>,
+    /// The key opened or closed a directory, so its edit is already whole.
+    structural_edit: bool,
+    /// The register when the key began, to tell when the key yanked or cut.
+    register_before: String,
+    /// Linewise register text taken from the tree, with the existing entry
+    /// each of its lines stood for.
+    yanked: Option<(String, Vec<Option<PathBuf>>)>,
+    /// Put lines that copy a yanked entry: its path, and the put line,
+    /// followed through later edits, newest last. Cleared on rebuild.
+    copies: Vec<(PathBuf, usize)>,
     /// Listings as they were put into the text.
     listings: HashMap<PathBuf, Vec<SidebarEntry>>,
     /// Existing directories whose entries are listed in the text.
@@ -562,7 +575,29 @@ impl EditorState {
         self.sidebar.swap = Some(current);
         let _ = self.session.activate(id);
         self.sidebar.undo_before = Some(self.sidebar_undo_position(id));
+        self.sidebar.lines_before = Some(edit::Before {
+            lines: self
+                .session
+                .active_buffer()
+                .to_string()
+                .split('\n')
+                .map(str::to_string)
+                .collect(),
+            cursor_line: self.active_cursor_pos().line,
+            visual: self.sidebar_visual_lines(),
+            inserting: self.mode == EditorMode::Insert,
+        });
+        self.sidebar.structural_edit = false;
+        self.sidebar
+            .register_before
+            .clone_from(&self.private_register);
         true
+    }
+
+    /// The visual selection's anchor and cursor lines, in visual mode.
+    fn sidebar_visual_lines(&self) -> Option<(usize, usize)> {
+        let (selection, _) = self.active_visual_selection()?;
+        Some((selection.anchor.line, selection.cursor.line))
     }
 
     pub(crate) fn leave_sidebar_buffer(&mut self, entered: bool) {
@@ -648,6 +683,21 @@ impl EditorState {
             return;
         };
         let after = self.sidebar_undo_position(id);
+        let structural = std::mem::take(&mut self.sidebar.structural_edit);
+        if let Some(lines_before) = self.sidebar.lines_before.take() {
+            let edited = self
+                .sidebar
+                .undo_before
+                .is_some_and(|before| after.1 == before.1 + 1);
+            let change = (edited && !structural)
+                .then(|| self.make_sidebar_edit_whole(id, &lines_before))
+                .flatten();
+            self.follow_sidebar_copies(&lines_before, change.as_ref());
+            if let Some(edit::Change::Pasted { start, end, .. }) = change {
+                self.note_sidebar_copies(start, end);
+            }
+            self.note_sidebar_yank(&lines_before);
+        }
         if let Some(before) = self.sidebar.undo_before.take()
             && after.0 != before.0
             && after.1 == before.1
@@ -668,6 +718,180 @@ impl EditorState {
         } else {
             self.session.mark_active_clean();
         }
+    }
+
+    /// A key that deleted, pasted, or moved whole lines: a directory's line
+    /// takes its contents along, and the lines are reindented to where they
+    /// landed. The fix joins the key's own undo step, and a put leaves the
+    /// cursor on the first entry it put.
+    fn make_sidebar_edit_whole(
+        &mut self,
+        id: BufferId,
+        before: &edit::Before,
+    ) -> Option<edit::Change> {
+        if before.inserting || self.mode == EditorMode::Insert {
+            return None;
+        }
+        let current = self.session.active_buffer().clone();
+        let after: Vec<String> = current
+            .to_string()
+            .split('\n')
+            .map(str::to_string)
+            .collect();
+        let fixed = edit::fix_lines(before, &after, self.sidebar_visual_lines())?;
+        if let edit::Change::Deleted { start, end } = fixed.change {
+            // The register holds what was cut, so a put brings the contents too.
+            let cut = before.lines.len().saturating_sub(after.len());
+            let register = |lines: &[String]| format!("{}\n", lines.join("\n"));
+            if self.private_register_kind == super::RegisterKind::Line
+                && self.private_register == register(&before.lines[start..start + cut])
+            {
+                self.private_register = register(&before.lines[start..end]);
+            }
+        }
+        let fixed_buffer = TextBuffer::from_text(&fixed.lines.join("\n"));
+        let line_start = |line: usize| {
+            let line = line.min(fixed.lines.len().saturating_sub(1));
+            Pos::new(line, edit::indent(&fixed.lines[line]))
+        };
+        let view = self.views.entry(id).or_default();
+        let cursor = match fixed.change {
+            edit::Change::Deleted { start, .. } => line_start(start),
+            edit::Change::Pasted { start, .. } => line_start(start),
+            edit::Change::Indented { .. } => view.cursor.cursor,
+            edit::Change::Moved { shift, .. } => {
+                let shifted = |old_line: usize, pos: Pos| {
+                    let line = fixed.change.moved_line(old_line).unwrap_or(pos.line);
+                    let column = pos.col.saturating_add_signed(shift);
+                    Pos::new(line, column)
+                };
+                if let (Some((anchor_line, cursor_line)), Some(anchor)) =
+                    (before.visual, view.visual_anchor)
+                {
+                    view.visual_anchor = Some(shifted(anchor_line, anchor));
+                    shifted(cursor_line, view.cursor.cursor)
+                } else {
+                    view.cursor.cursor
+                }
+            }
+        };
+        let cursor = fixed_buffer.clamp_pos(cursor);
+        view.cursor.cursor = cursor;
+        let _ = view
+            .undo_history
+            .amend_current(&current, &fixed_buffer, cursor);
+        view.invalidate_render_caches();
+        *self.session.active_buffer_mut() = fixed_buffer;
+        self.invalidate_active_render_caches();
+        self.sidebar.keep_cursor_visible = true;
+        Some(fixed.change)
+    }
+
+    /// The existing entry each line of `lines` stands for, as planned now.
+    fn sidebar_origins(&self, lines: &[String]) -> Vec<Option<PathBuf>> {
+        let shape = parse_shape(&lines.join("\n"), &self.sidebar.root);
+        plan::plan_tree(
+            &shape,
+            &Snapshot {
+                root: &self.sidebar.root,
+                listings: &self.sidebar.listings,
+                expanded: &self.sidebar.expanded,
+            },
+        )
+        .map_or_else(|_| vec![None; lines.len()], |plan| plan.origins)
+    }
+
+    /// After a key that yanked or cut whole lines of the tree, remembers
+    /// which entries they stood for, so putting them copies those entries.
+    fn note_sidebar_yank(&mut self, before: &edit::Before) {
+        if self.private_register == self.sidebar.register_before {
+            return;
+        }
+        self.sidebar.yanked = None;
+        if self.private_register_kind != super::RegisterKind::Line {
+            return;
+        }
+        let Some(text) = self.private_register.strip_suffix('\n') else {
+            return;
+        };
+        let yanked: Vec<String> = text.split('\n').map(str::to_string).collect();
+        let count = yanked.len();
+        let matches = |start: usize| before.lines.get(start..start + count) == Some(&yanked[..]);
+        let near = [
+            Some(before.cursor_line),
+            before.visual.map(|(a, c)| a.min(c)),
+        ];
+        let Some(start) = near
+            .into_iter()
+            .flatten()
+            .find(|start| matches(*start))
+            .or_else(|| (0..before.lines.len()).find(|start| matches(*start)))
+        else {
+            return;
+        };
+        // A yank leaves the text as it was; a cut was already made whole.
+        let yank = self.session.active_buffer().to_string() == before.lines.join("\n");
+        let end = if yank {
+            // A yanked directory takes its listed contents, as a cut one does.
+            edit::subtree_end(&before.lines, start, start + count)
+        } else {
+            start + count
+        };
+        if end > start + count {
+            self.private_register = format!("{}\n", before.lines[start..end].join("\n"));
+        }
+        let mut origins = self.sidebar_origins(&before.lines);
+        if yank {
+            // Lines that are themselves unwritten copies stand for their source.
+            for (from, line) in &self.sidebar.copies {
+                if let Some(origin @ None) = origins.get_mut(*line) {
+                    *origin = Some(from.clone());
+                }
+            }
+        }
+        self.sidebar.yanked = Some((self.private_register.clone(), origins[start..end].to_vec()));
+    }
+
+    /// Lines `start..end` of `lines` were put from the register: each one
+    /// yanked from an existing entry becomes a copy of it.
+    fn note_sidebar_copies(&mut self, start: usize, end: usize) {
+        let Some((text, origins)) = &self.sidebar.yanked else {
+            return;
+        };
+        if *text != self.private_register || origins.len() != end - start {
+            return;
+        }
+        let copies: Vec<(PathBuf, usize)> = origins
+            .iter()
+            .zip(start..end)
+            .filter_map(|(origin, line)| Some((origin.clone()?, line)))
+            .collect();
+        if !copies.is_empty() {
+            self.sidebar.copies.extend(copies);
+            self.sidebar.bump();
+        }
+    }
+
+    /// Keeps each put copy on its line as lines around it come and go.
+    fn follow_sidebar_copies(&mut self, before: &edit::Before, change: Option<&edit::Change>) {
+        if self.sidebar.copies.is_empty() {
+            return;
+        }
+        let text = self.session.active_buffer().to_string();
+        let after: Vec<String> = text.split('\n').map(str::to_string).collect();
+        if after == before.lines {
+            return;
+        }
+        self.sidebar.copies.retain_mut(|(_, line)| {
+            match edit::follow_line(&before.lines, &after, change, *line) {
+                Some(moved) => {
+                    *line = moved;
+                    true
+                }
+                None => false,
+            }
+        });
+        self.sidebar.bump();
     }
 
     fn ensure_sidebar_buffer(&mut self) -> BufferId {
@@ -724,6 +948,8 @@ impl EditorState {
         self.session.mark_active_clean();
         self.clear_buffer_undo_history(id);
         self.sidebar.undo_before = None;
+        self.sidebar.lines_before = None;
+        self.sidebar.copies.clear();
         self.leave_sidebar_buffer(entered);
         self.sidebar.analysis = None;
         self.set_sidebar_cursor(line);
@@ -813,6 +1039,19 @@ impl EditorState {
                     expanded: &self.sidebar.expanded,
                 },
             )
+            .map(|mut plan| {
+                let copies: Vec<(PathBuf, PathBuf)> = self
+                    .sidebar
+                    .copies
+                    .iter()
+                    .filter_map(|(from, line)| {
+                        let line = shape.get(*line).filter(|line| !line.blank)?;
+                        Some((from.clone(), line.path.clone()))
+                    })
+                    .collect();
+                plan::apply_copies(&mut plan, &copies);
+                plan
+            })
             .map_err(|error| format!("{error:#}"));
             self.sidebar.analysis = Some(SidebarAnalysis {
                 text,
@@ -928,6 +1167,7 @@ impl EditorState {
         let pending = match &analysis.plan {
             Ok(plan) => plan.ops.iter().any(|op| match op {
                 TreeOp::Move { from, to, .. } => inside(from) || inside(to),
+                TreeOp::Copy { to, .. } => inside(to),
                 TreeOp::Delete { path, .. } | TreeOp::Create { path, .. } => inside(path),
             }),
             Err(_) => true,
@@ -952,6 +1192,7 @@ impl EditorState {
     /// Replaces `remove` lines from `start` with `insert`, as one undo step.
     fn edit_sidebar_lines(&mut self, start: usize, remove: usize, insert: &[String]) {
         let entered = self.enter_sidebar_buffer();
+        self.sidebar.structural_edit = true;
         let before = self.capture_active_undo_checkpoint();
         let text = self.session.active_buffer().to_string();
         let mut lines: Vec<&str> = text.split('\n').collect();

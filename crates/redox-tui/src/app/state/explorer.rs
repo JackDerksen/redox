@@ -109,6 +109,8 @@ pub(super) struct AppliedExplorerChanges {
     pub(super) renamed_entries: Vec<AppliedExplorerRename>,
     pub(super) deleted_entries: Vec<AppliedExplorerEntryChange>,
     pub(super) created_entries: Vec<AppliedExplorerEntryChange>,
+    /// Entries copied from `old_path` to `new_path`.
+    pub(super) copied_entries: Vec<AppliedExplorerRename>,
 }
 
 impl AppliedExplorerChanges {
@@ -130,6 +132,7 @@ impl AppliedExplorerChanges {
         self.renamed_entries.extend(other.renamed_entries);
         self.deleted_entries.extend(other.deleted_entries);
         self.created_entries.extend(other.created_entries);
+        self.copied_entries.extend(other.copied_entries);
     }
 }
 
@@ -1217,6 +1220,7 @@ fn plan_explorer_dir_changes(
                     is_dir: entry.is_dir,
                 })
                 .collect(),
+            copied_entries: Vec::new(),
         },
         renames,
     })
@@ -1225,9 +1229,14 @@ fn plan_explorer_dir_changes(
 /// A completed filesystem step that can be reversed if a later step fails.
 #[derive(Debug)]
 pub(super) enum ExplorerUndoStep {
-    Moved { from: PathBuf, to: PathBuf },
+    Moved {
+        from: PathBuf,
+        to: PathBuf,
+    },
     CreatedFile(PathBuf),
     CreatedDir(PathBuf),
+    /// A copy made by the write, removed whole on rollback.
+    Copied(PathBuf),
 }
 
 /// A deletion that failed after the rest of the write was committed.
@@ -1389,6 +1398,16 @@ pub(super) fn roll_back_explorer_steps(journal: Vec<ExplorerUndoStep>) -> Vec<St
             ExplorerUndoStep::CreatedDir(path) => {
                 // Fails harmlessly if anything else now lives inside it.
                 let _ = fs::remove_dir(&path);
+            }
+            ExplorerUndoStep::Copied(path) => {
+                let removed = if fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir()) {
+                    fs::remove_dir_all(&path)
+                } else {
+                    fs::remove_file(&path)
+                };
+                if removed.is_err() {
+                    stranded.push(format!("{} (a copy)", path.display()));
+                }
             }
         }
     }
@@ -1627,6 +1646,31 @@ pub(super) fn format_explorer_write_summary(changes: &AppliedExplorerChanges) ->
             .map(|entry| explorer_entry_label(&entry.name, entry.is_dir))
             .collect::<Vec<_>>(),
     );
+    for is_dir in [false, true] {
+        let (singular, plural) = if is_dir {
+            ("directory", "directories")
+        } else {
+            ("file", "files")
+        };
+        push_explorer_entry_change_summary(
+            &mut parts,
+            "copied",
+            singular,
+            plural,
+            &changes
+                .copied_entries
+                .iter()
+                .filter(|copy| copy.is_dir == is_dir)
+                .map(|copy| {
+                    format!(
+                        "{} -> {}",
+                        explorer_entry_label(&copy.old_name, copy.is_dir),
+                        explorer_entry_label(&copy.new_name, copy.is_dir)
+                    )
+                })
+                .collect::<Vec<_>>(),
+        );
+    }
     push_explorer_entry_change_summary(
         &mut parts,
         "renamed",
