@@ -21,8 +21,9 @@ use redox_lsp::{
     WorkspaceEdit, completion_snippet_expansion, file_path_from_uri, file_uri,
     install_method_available, install_tool, lint_runner_available, linter_spec,
     parse_code_action_response, parse_completion_response, parse_definition_response,
-    parse_hover_response, parse_publish_diagnostics, parse_workspace_edit, provider_spec,
-    run_linter as run_lint_source, tool_available, uninstall_tool, workspace_root_for,
+    parse_document_diagnostic_response, parse_hover_response, parse_publish_diagnostics,
+    parse_workspace_edit, provider_spec, run_linter as run_lint_source,
+    server_supports_pull_diagnostics, tool_available, uninstall_tool, workspace_root_for,
 };
 use serde_json::{Value, json};
 
@@ -166,6 +167,9 @@ pub(super) struct LspState {
     recent_completions: HashMap<String, u32>,
     clients: HashMap<WorkspaceKey, ManagedClient>,
     retry_after: HashMap<WorkspaceKey, Instant>,
+    /// Workspaces whose server rejected `initialize`. Retrying would fail the
+    /// same way, so they stay stopped until the provider is reinstalled.
+    initialize_failed: HashSet<WorkspaceKey>,
     documents: HashMap<BufferId, ManagedDocument>,
     diagnostics: HashMap<String, Vec<StoredDiagnostics>>,
     deferred_diagnostics: Vec<DeferredDiagnostics>,
@@ -303,6 +307,12 @@ enum PendingRequest {
         requested_at: Pos,
         manual: bool,
     },
+    /// A `textDocument/diagnostic` pull for the document at `uri` as of
+    /// `version`.
+    Diagnostics {
+        uri: String,
+        version: i32,
+    },
 }
 
 fn pending_request_same_family(left: &PendingRequest, right: &PendingRequest) -> bool {
@@ -375,6 +385,8 @@ struct ManagedClient {
     provider: ProviderSpec,
     session: LspSession,
     loading_since: Instant,
+    /// The server answers `textDocument/diagnostic` instead of publishing.
+    pull_diagnostics: bool,
 }
 
 impl std::fmt::Debug for ManagedClient {
@@ -860,8 +872,11 @@ impl EditorState {
 
                 self.request_redraw();
                 match event {
-                    SessionEvent::Initialized { .. } => {
+                    SessionEvent::Initialized { result } => {
                         self.log_event("lsp_initialized", serde_json::Value::Null);
+                        if let Some(client) = self.lsp.clients.get_mut(&workspace) {
+                            client.pull_diagnostics = server_supports_pull_diagnostics(&result);
+                        }
                         let document_ids = self
                             .lsp
                             .documents
@@ -882,6 +897,7 @@ impl EditorState {
                             .get(&workspace)
                             .map(|client| client.provider.label)
                             .unwrap_or("language server");
+                        self.lsp.initialize_failed.insert(workspace.clone());
                         terminated.push((
                             workspace.clone(),
                             Some(format!("failed to initialize {label}: {message}")),
@@ -927,6 +943,10 @@ impl EditorState {
                         }
 
                         if self.take_completion_response(&workspace, &message) {
+                            continue;
+                        }
+
+                        if self.take_document_diagnostic_response(&workspace, &message) {
                             continue;
                         }
                     }
@@ -1487,16 +1507,17 @@ impl EditorState {
             root: root.clone(),
         };
         if !self.lsp.clients.contains_key(&workspace) {
-            if self
-                .lsp
-                .retry_after
-                .get(&workspace)
-                .is_some_and(|retry_at| Instant::now() < *retry_at)
+            if self.lsp.initialize_failed.contains(&workspace)
+                || self
+                    .lsp
+                    .retry_after
+                    .get(&workspace)
+                    .is_some_and(|retry_at| Instant::now() < *retry_at)
             {
                 return;
             }
             match LspSession::spawn(
-                &provider.command(),
+                &provider.command_for_workspace(&root),
                 &root,
                 ClientInfo {
                     name: "redox",
@@ -1510,6 +1531,7 @@ impl EditorState {
                             provider,
                             session,
                             loading_since: Instant::now(),
+                            pull_diagnostics: false,
                         },
                     );
                 }
@@ -1574,24 +1596,37 @@ impl EditorState {
     }
 
     fn sync_lsp_document(&mut self, buffer_id: BufferId, policy: SyncPolicy) -> io::Result<()> {
+        if self.send_lsp_document_sync(buffer_id, policy)? {
+            self.pull_lsp_document_diagnostics(buffer_id);
+        }
+        Ok(())
+    }
+
+    /// Sends `didOpen` or `didChange` when the server is behind the buffer.
+    /// Returns whether anything was sent.
+    fn send_lsp_document_sync(
+        &mut self,
+        buffer_id: BufferId,
+        policy: SyncPolicy,
+    ) -> io::Result<bool> {
         let Some(document) = self.lsp.documents.get_mut(&buffer_id) else {
-            return Ok(());
+            return Ok(false);
         };
         let Some(client) = self.lsp.clients.get_mut(&document.workspace) else {
-            return Ok(());
+            return Ok(false);
         };
         if !client.session.is_initialized() {
-            return Ok(());
+            return Ok(false);
         }
         if !self
             .session
             .buffer_is_fully_loaded(buffer_id)
             .unwrap_or(true)
         {
-            return Ok(());
+            return Ok(false);
         }
         let Some(buffer) = self.session.buffer(buffer_id) else {
-            return Ok(());
+            return Ok(false);
         };
         let analysis_version = self
             .views
@@ -1613,24 +1648,24 @@ impl EditorState {
             document.last_sent_text = Some(buffer.clone());
             document.pending_sync_since = None;
             document.pending_sync_analysis_version = None;
-            return Ok(());
+            return Ok(true);
         }
 
         if document.last_sent_analysis_version == Some(analysis_version) {
             document.pending_sync_since = None;
             document.pending_sync_analysis_version = None;
-            return Ok(());
+            return Ok(false);
         }
 
         if let SyncPolicy::Debounced { now } = policy {
             if document.pending_sync_analysis_version != Some(analysis_version) {
                 document.pending_sync_since = Some(now);
                 document.pending_sync_analysis_version = Some(analysis_version);
-                return Ok(());
+                return Ok(false);
             }
             let pending_since = document.pending_sync_since.unwrap_or(now);
             if now.saturating_duration_since(pending_since) < LSP_CHANGE_DEBOUNCE {
-                return Ok(());
+                return Ok(false);
             }
         }
 
@@ -1642,7 +1677,7 @@ impl EditorState {
             document.last_sent_analysis_version = Some(analysis_version);
             document.pending_sync_since = None;
             document.pending_sync_analysis_version = None;
-            return Ok(());
+            return Ok(false);
         }
 
         document.document_version = document.document_version.saturating_add(1);
@@ -1655,7 +1690,114 @@ impl EditorState {
         document.last_sent_text = Some(buffer.clone());
         document.pending_sync_since = None;
         document.pending_sync_analysis_version = None;
-        Ok(())
+        Ok(true)
+    }
+
+    /// Requests fresh diagnostics for a document whose server uses pull
+    /// diagnostics, replacing any pull still in flight for it.
+    fn pull_lsp_document_diagnostics(&mut self, buffer_id: BufferId) {
+        let Some(document) = self.lsp.documents.get(&buffer_id).cloned() else {
+            return;
+        };
+        if !document.opened {
+            return;
+        }
+        let superseded = self
+            .lsp
+            .pending_requests
+            .iter()
+            .filter_map(|(key, request)| {
+                (key.workspace == document.workspace
+                    && matches!(&request.kind, PendingRequest::Diagnostics { uri, .. } if *uri == document.uri))
+                .then_some(key.clone())
+            })
+            .collect::<Vec<_>>();
+        for key in superseded {
+            self.lsp.pending_requests.remove(&key);
+            self.send_lsp_cancel_request(&key);
+        }
+        let Some(client) = self.lsp.clients.get_mut(&document.workspace) else {
+            return;
+        };
+        if !client.pull_diagnostics || !client.session.is_initialized() {
+            return;
+        }
+        let Ok(id) = client.session.send_document_diagnostic(&document.path) else {
+            return;
+        };
+        let context = RequestContext {
+            buffer_id,
+            ..self.lsp_request_context()
+        };
+        self.lsp.pending_requests.insert(
+            RequestKey {
+                workspace: document.workspace,
+                id,
+            },
+            PendingClientRequest {
+                context,
+                kind: PendingRequest::Diagnostics {
+                    uri: document.uri,
+                    version: document.document_version,
+                },
+                started_at: Instant::now(),
+            },
+        );
+    }
+
+    /// Re-pulls every open document of `workspace`, as a server asks with
+    /// `workspace/diagnostic/refresh`.
+    fn pull_workspace_diagnostics(&mut self, workspace: &WorkspaceKey) {
+        let buffer_ids = self
+            .lsp
+            .documents
+            .iter()
+            .filter_map(|(buffer_id, document)| {
+                (&document.workspace == workspace).then_some(*buffer_id)
+            })
+            .collect::<Vec<_>>();
+        for buffer_id in buffer_ids {
+            self.pull_lsp_document_diagnostics(buffer_id);
+        }
+    }
+
+    fn take_document_diagnostic_response(
+        &mut self,
+        workspace: &WorkspaceKey,
+        message: &Value,
+    ) -> bool {
+        let Some(id) = message.get("id").and_then(Value::as_i64) else {
+            return false;
+        };
+        let key = RequestKey {
+            workspace: workspace.clone(),
+            id,
+        };
+        if !matches!(
+            self.lsp
+                .pending_requests
+                .get(&key)
+                .map(|request| &request.kind),
+            Some(PendingRequest::Diagnostics { .. })
+        ) {
+            return false;
+        }
+        let Some(PendingClientRequest {
+            kind: PendingRequest::Diagnostics { uri, version },
+            ..
+        }) = self.lsp.pending_requests.remove(&key)
+        else {
+            return true;
+        };
+        if let Some(diagnostics) = parse_document_diagnostic_response(message) {
+            self.replace_or_defer_diagnostics_for_source(
+                uri,
+                Some(version),
+                DiagnosticSource::Lsp(workspace.clone()),
+                diagnostics,
+            );
+        }
+        true
     }
 
     fn cleanup_orphaned_lsp_state(&mut self) {
@@ -1875,6 +2017,9 @@ impl EditorState {
         self.lsp
             .retry_after
             .retain(|workspace, _| workspace.provider_id != provider_id);
+        self.lsp
+            .initialize_failed
+            .retain(|workspace| workspace.provider_id != provider_id);
         let mut doomed_workspaces = self
             .lsp
             .clients
@@ -1958,8 +2103,10 @@ impl EditorState {
             .pending_requests
             .iter()
             .filter_map(|(key, request)| {
-                (!matches!(request.kind, PendingRequest::ExecuteCommand { .. })
-                    && request.context != context)
+                (!matches!(
+                    request.kind,
+                    PendingRequest::ExecuteCommand { .. } | PendingRequest::Diagnostics { .. }
+                ) && request.context != context)
                     .then_some(key.clone())
             })
             .collect::<Vec<_>>();
@@ -2027,6 +2174,8 @@ impl EditorState {
                     self.close_completion();
                     self.set_status("completion request timed out");
                 }
+                // The next edit pulls again; nothing is waiting on this one.
+                PendingRequest::Diagnostics { .. } => {}
             }
         }
     }
@@ -3109,7 +3258,8 @@ impl EditorState {
             PendingRequest::CodeActions { .. }
             | PendingRequest::ExecuteCommand { .. }
             | PendingRequest::SymbolInfo { .. }
-            | PendingRequest::Completion { .. } => None,
+            | PendingRequest::Completion { .. }
+            | PendingRequest::Diagnostics { .. } => None,
         }
     }
 
@@ -3565,6 +3715,11 @@ impl EditorState {
                             self.set_status(result.message);
                         }
                         self.refresh_lsp_tool_availability();
+                        if let MarketplaceItemId::Provider(provider_id) = result.item_id {
+                            self.lsp
+                                .initialize_failed
+                                .retain(|workspace| workspace.provider_id != provider_id);
+                        }
                         self.ensure_active_lsp_client();
                     }
                     ProviderOperationKind::Uninstalling => {
@@ -3657,10 +3812,14 @@ impl EditorState {
             return false;
         };
 
+        if method == "workspace/diagnostic/refresh" {
+            self.pull_workspace_diagnostics(workspace);
+        }
         let result = match method {
             "client/registerCapability"
             | "client/unregisterCapability"
-            | "window/showMessageRequest" => Some(Value::Null),
+            | "window/showMessageRequest"
+            | "workspace/diagnostic/refresh" => Some(Value::Null),
             "workspace/configuration" => Some(configuration_response(message)),
             "workspace/workspaceFolders" => Some(workspace_folders_response(&workspace.root)),
             "workspace/applyEdit" => Some(self.workspace_apply_edit_response(message)),
@@ -4664,6 +4823,7 @@ mod regressions {
                 provider,
                 session: client,
                 loading_since: Instant::now(),
+                pull_diagnostics: false,
             },
         );
         state.lsp.documents.insert(
@@ -5314,6 +5474,7 @@ mod regressions {
                 provider,
                 session: client,
                 loading_since: Instant::now() - LSP_INITIALIZE_TIMEOUT,
+                pull_diagnostics: false,
             },
         );
         state.ensure_active_lsp_client();
@@ -5339,5 +5500,168 @@ mod regressions {
         state.session.close_buffer(buffer_id);
         state.cleanup_orphaned_lsp_state();
         assert!(!state.lsp.documents.contains_key(&buffer_id));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejected_initialize_is_reported_once_instead_of_retrying() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().canonicalize().unwrap().join("example.rs");
+        fs::write(&path, "fn main() {}\n").unwrap();
+        let mut session = EditorSession::open_initial_unnamed().unwrap();
+        session.open_file(&path).unwrap();
+        let mut state = EditorState::new(session);
+        let provider = provider_spec(ProviderId::RustAnalyzer).unwrap();
+        let root = workspace_root_for(&path, &provider, state.session.launch_dir());
+        let workspace = WorkspaceKey {
+            provider_id: provider.id,
+            root: root.clone(),
+        };
+        state.lsp.installed.clear();
+        state.lsp.installed.insert(
+            MarketplaceItemId::Provider(provider.id),
+            InstalledToolRecord {
+                install_source: None,
+            },
+        );
+        let response = r#"{"jsonrpc":"2.0","id":1,"error":{"code":1,"message":"no tsserver"}}"#;
+        let script = format!(
+            "printf 'Content-Length: {}\\r\\n\\r\\n%s' '{}'; exec cat > /dev/null",
+            response.len(),
+            response,
+        );
+        let client = LspSession::spawn(
+            &redox_lsp::ServerCommand::new("mock", "sh").args(&["-c", &script]),
+            &root,
+            ClientInfo {
+                name: "test",
+                version: "1",
+            },
+        )
+        .unwrap();
+        state.lsp.clients.insert(
+            workspace.clone(),
+            ManagedClient {
+                provider,
+                session: client,
+                loading_since: Instant::now(),
+                pull_diagnostics: false,
+            },
+        );
+        let timeout = Instant::now() + Duration::from_secs(3);
+        while state.lsp.clients.contains_key(&workspace) {
+            state.poll_lsp();
+            assert!(Instant::now() < timeout, "initialize error was not handled");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(state.lsp.initialize_failed.contains(&workspace));
+
+        // Once the retry delay passes, the workspace still is not respawned.
+        state.lsp.retry_after.clear();
+        state.ensure_active_lsp_client();
+        assert!(!state.lsp.clients.contains_key(&workspace));
+
+        // Reinstalling the provider clears the block.
+        state.remove_provider_runtime_state(provider.id);
+        assert!(!state.lsp.initialize_failed.contains(&workspace));
+    }
+
+    fn pending_pull_ids(state: &EditorState) -> Vec<i64> {
+        state
+            .lsp
+            .pending_requests
+            .iter()
+            .filter(|(_, request)| matches!(request.kind, PendingRequest::Diagnostics { .. }))
+            .map(|(key, _)| key.id)
+            .collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pull_diagnostics_follow_document_sync_and_survive_cursor_moves() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("example.ts");
+        let response = r#"{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"diagnosticProvider":{"interFileDependencies":true,"workspaceDiagnostics":false}}}}"#;
+        let script = format!(
+            "printf 'Content-Length: {}\\r\\n\\r\\n%s' '{}'; exec cat > /dev/null",
+            response.len(),
+            response,
+        );
+        let mut client = LspSession::spawn(
+            &redox_lsp::ServerCommand::new("mock", "sh").args(&["-c", &script]),
+            directory.path(),
+            ClientInfo {
+                name: "test",
+                version: "1",
+            },
+        )
+        .unwrap();
+        let timeout = Instant::now() + Duration::from_secs(3);
+        let capabilities = loop {
+            if let Some(SessionEvent::Initialized { result }) = client.try_recv() {
+                break result;
+            }
+            assert!(Instant::now() < timeout, "mock server did not initialize");
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        assert!(server_supports_pull_diagnostics(&capabilities));
+        let mut state = state("const x: number = 'oops';", Pos::new(0, 0));
+        state.mode = EditorMode::Normal;
+        let buffer_id = state.session.active_id();
+        let provider = provider_spec(ProviderId::TypeScriptLanguageServer).unwrap();
+        let workspace = WorkspaceKey {
+            provider_id: provider.id,
+            root: directory.path().to_path_buf(),
+        };
+        state.lsp.clients.insert(
+            workspace.clone(),
+            ManagedClient {
+                provider,
+                session: client,
+                loading_since: Instant::now(),
+                pull_diagnostics: true,
+            },
+        );
+        let uri = file_uri(&path).unwrap();
+        state.lsp.documents.insert(
+            buffer_id,
+            ManagedDocument {
+                workspace: workspace.clone(),
+                path,
+                uri: uri.clone(),
+                language_id: "typescript",
+                document_version: 0,
+                last_sent_analysis_version: None,
+                last_sent_text: None,
+                pending_sync_since: None,
+                pending_sync_analysis_version: None,
+                opened: false,
+            },
+        );
+
+        state
+            .sync_lsp_document(buffer_id, SyncPolicy::Immediate)
+            .unwrap();
+        let ids = pending_pull_ids(&state);
+        assert_eq!(ids.len(), 1);
+
+        state.views.get_mut(&buffer_id).unwrap().cursor.cursor = Pos::new(0, 5);
+        state.cancel_obsolete_lsp_requests();
+        assert_eq!(pending_pull_ids(&state), ids);
+
+        assert!(state.take_document_diagnostic_response(
+            &workspace,
+            &json!({"jsonrpc":"2.0","id":ids[0],"result":{"kind":"full","items":[{
+                "range":{"start":{"line":0,"character":6},"end":{"line":0,"character":7}},
+                "severity":1,
+                "message":"Type 'string' is not assignable to type 'number'."
+            }]}}),
+        ));
+        assert!(pending_pull_ids(&state).is_empty());
+        let stored = &state.lsp.diagnostics[&uri];
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].source, DiagnosticSource::Lsp(workspace));
+        assert_eq!(stored[0].items.len(), 1);
+        assert_eq!(stored[0].items[0].severity, DiagnosticSeverity::Error);
     }
 }

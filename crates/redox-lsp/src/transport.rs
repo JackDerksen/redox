@@ -456,6 +456,16 @@ impl Client {
         )
     }
 
+    /// Requests a document's diagnostics from a server that uses pull
+    /// diagnostics instead of `textDocument/publishDiagnostics`.
+    pub fn send_document_diagnostic(&mut self, path: &Path) -> io::Result<i64> {
+        let uri = file_uri(path)?;
+        self.send_request(
+            "textDocument/diagnostic",
+            json!({ "textDocument": { "uri": uri } }),
+        )
+    }
+
     pub fn send_cancel_request(&mut self, id: i64) -> io::Result<()> {
         self.send_notification("$/cancelRequest", json!({ "id": id }))
     }

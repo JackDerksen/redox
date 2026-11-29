@@ -489,3 +489,73 @@ fn snippet_choices_and_escaped_braces_keep_their_initial_text() {
     );
     assert_eq!(expansion.cursor_offset, Some(12));
 }
+
+#[test]
+fn pull_diagnostic_reports_parse_full_results_only() {
+    let full = redox_lsp::parse_document_diagnostic_response(&json!({
+        "id": 4,
+        "result": {
+            "kind": "full",
+            "items": [{
+                "range": {
+                    "start": { "line": 2, "character": 6 },
+                    "end": { "line": 2, "character": 7 }
+                },
+                "severity": 1,
+                "code": 2322,
+                "source": "ts",
+                "message": "Type 'string' is not assignable to type 'number'."
+            }]
+        }
+    }))
+    .unwrap();
+    assert_eq!(full.len(), 1);
+    assert_eq!(full[0].severity, DiagnosticSeverity::Error);
+    assert_eq!((full[0].start_line, full[0].start_utf16), (2, 6));
+
+    assert!(
+        redox_lsp::parse_document_diagnostic_response(&json!({
+            "id": 4, "result": { "kind": "unchanged", "resultId": "1" }
+        }))
+        .is_none()
+    );
+    assert!(
+        redox_lsp::parse_document_diagnostic_response(&json!({
+            "id": 4, "error": { "code": -32800, "message": "cancelled" }
+        }))
+        .is_none()
+    );
+
+    assert!(redox_lsp::server_supports_pull_diagnostics(&json!({
+        "capabilities": { "diagnosticProvider": { "interFileDependencies": true } }
+    })));
+    assert!(!redox_lsp::server_supports_pull_diagnostics(&json!({
+        "capabilities": {}
+    })));
+}
+
+#[test]
+fn native_typescript_workspaces_launch_the_built_in_tsc_server() {
+    let directory = tempfile::tempdir().unwrap();
+    let project = directory.path().join("apps").join("api");
+    let package = directory.path().join("node_modules").join("typescript");
+    fs::create_dir_all(&project).unwrap();
+    fs::create_dir_all(package.join("bin")).unwrap();
+    fs::create_dir_all(package.join("lib")).unwrap();
+    fs::write(package.join("package.json"), r#"{"version":"7.0.2"}"#).unwrap();
+    fs::write(package.join("bin").join("tsc"), "").unwrap();
+    let provider = redox_lsp::provider_spec(ProviderId::TypeScriptLanguageServer).unwrap();
+
+    let native = provider.command_for_workspace(&project);
+    assert_eq!(
+        native.executable,
+        package.join("bin").join("tsc").to_string_lossy()
+    );
+    assert_eq!(native.args, ["--lsp", "--stdio"]);
+
+    fs::write(package.join("lib").join("tsserver.js"), "").unwrap();
+    assert_eq!(provider.command_for_workspace(&project), provider.command());
+
+    let rust = redox_lsp::provider_spec(ProviderId::RustAnalyzer).unwrap();
+    assert_eq!(rust.command_for_workspace(&project), rust.command());
+}

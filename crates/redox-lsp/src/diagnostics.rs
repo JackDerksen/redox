@@ -110,6 +110,30 @@ pub fn parse_publish_diagnostics(
     Some((params.uri, params.version, diagnostics))
 }
 
+/// Parses the response to a `textDocument/diagnostic` (pull) request.
+///
+/// Returns `None` for errors and `unchanged` reports, which keep the previous
+/// diagnostics.
+#[must_use]
+pub fn parse_document_diagnostic_response(message: &Value) -> Option<Vec<Diagnostic>> {
+    let result = message.get("result")?;
+    if result.get("kind")?.as_str()? != "full" {
+        return None;
+    }
+    let items =
+        serde_json::from_value::<Vec<IncomingDiagnostic>>(result.get("items")?.clone()).ok()?;
+    Some(items.into_iter().filter_map(parse_diagnostic).collect())
+}
+
+/// Whether an `initialize` result advertises pull diagnostics.
+#[must_use]
+pub fn server_supports_pull_diagnostics(initialize_result: &Value) -> bool {
+    initialize_result
+        .get("capabilities")
+        .and_then(|capabilities| capabilities.get("diagnosticProvider"))
+        .is_some_and(|provider| !provider.is_null() && provider != &Value::Bool(false))
+}
+
 #[must_use]
 pub fn configuration_response(message: &Value) -> Value {
     let item_count = message

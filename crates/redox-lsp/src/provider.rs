@@ -114,6 +114,12 @@ pub trait LanguageServerProvider {
 
     fn language_id_for(&self, language: Language) -> Option<&str>;
 
+    /// The command to launch for one workspace. Override when the right server
+    /// depends on what the workspace has installed.
+    fn command_for_workspace(&self, _root: &Path) -> ServerCommand {
+        self.command()
+    }
+
     fn install_plans(&self) -> &[InstallPlan] {
         &[]
     }
@@ -160,6 +166,58 @@ impl ProviderSpec {
     pub fn command(self) -> ServerCommand {
         ServerCommand::new(self.label, self.executable).args(self.args)
     }
+
+    /// The command to launch for `root`.
+    ///
+    /// TypeScript 7 is a native compiler without `tsserver.js`, which
+    /// `typescript-language-server` needs. When that is the TypeScript the
+    /// workspace resolves to, launch its built-in server (`tsc --lsp`) instead.
+    #[must_use]
+    pub fn command_for_workspace(self, root: &Path) -> ServerCommand {
+        if self.id == ProviderId::TypeScriptLanguageServer
+            && let Some(tsc) = native_typescript_tsc(root)
+        {
+            return ServerCommand::new("tsc --lsp", tsc.to_string_lossy())
+                .args(&["--lsp", "--stdio"]);
+        }
+        self.command()
+    }
+}
+
+/// Finds the `tsc` of a native (TypeScript 7+) install that serves `root`, or
+/// `None` when that install still ships `tsserver.js`.
+///
+/// Mirrors `typescript-language-server`: the nearest workspace `node_modules`
+/// wins, and the global `tsc` is the fallback.
+fn native_typescript_tsc(root: &Path) -> Option<PathBuf> {
+    let workspace_package = root
+        .ancestors()
+        .map(|directory| directory.join("node_modules").join("typescript"))
+        .find(|package| package.join("package.json").is_file());
+    let package = match workspace_package {
+        Some(package) => package,
+        None => global_typescript_package()?,
+    };
+    native_tsc_in_package(&package)
+}
+
+fn native_tsc_in_package(package: &Path) -> Option<PathBuf> {
+    let tsc = package.join("bin").join("tsc");
+    (!package.join("lib").join("tsserver.js").is_file() && tsc.is_file()).then_some(tsc)
+}
+
+/// The package directory behind the `tsc` on `PATH` (`<package>/bin/tsc`).
+fn global_typescript_package() -> Option<PathBuf> {
+    let paths = std::env::var_os("PATH")?;
+    let tsc = std::env::split_paths(&paths)
+        .map(|directory| directory.join("tsc"))
+        .find(|candidate| candidate.is_file())?;
+    let package = fs::canonicalize(tsc)
+        .ok()?
+        .parent()?
+        .parent()?
+        .to_path_buf();
+    package.join("package.json").is_file().then_some(package)
 }
 
 impl LanguageServerProvider for ProviderSpec {
@@ -173,6 +231,10 @@ impl LanguageServerProvider for ProviderSpec {
 
     fn command(&self) -> ServerCommand {
         (*self).command()
+    }
+
+    fn command_for_workspace(&self, root: &Path) -> ServerCommand {
+        (*self).command_for_workspace(root)
     }
 
     fn language_id_for(&self, language: Language) -> Option<&str> {

@@ -25,7 +25,8 @@ pub use completion::{
 };
 pub use diagnostics::{
     Diagnostic, DiagnosticLocation, DiagnosticRelatedInformation, DiagnosticSeverity,
-    parse_publish_diagnostics,
+    parse_document_diagnostic_response, parse_publish_diagnostics,
+    server_supports_pull_diagnostics,
 };
 pub use hover::{SymbolInfoBlock, SymbolInfoKind, parse_hover_response};
 pub use lint::{LintRunResult, LintRunnerKind, LintSource, lint_runner_available, run_linter};
