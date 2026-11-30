@@ -113,6 +113,7 @@ pub(crate) fn handle_editor_event(
     state.begin_log_input(&event);
     let keep_running = handle_editor_event_inner(state, clipboard, event);
     state.sync_sidebar();
+    state.sync_undo_tree();
     state.finish_log_input();
     keep_running
 }
@@ -148,6 +149,13 @@ pub(crate) fn handle_editor_event_inner(
             handle_editor_key(state, clipboard, event)
         };
         state.leave_sidebar_buffer(entered);
+        return keep_running;
+    }
+    if state.undo_tree_takes_event(&event) {
+        // Keys move through the tree's own buffer, active only while they run.
+        let entered = state.enter_undo_tree_buffer();
+        let keep_running = handle_editor_key(state, clipboard, event);
+        state.leave_undo_tree_buffer(entered);
         return keep_running;
     }
     handle_editor_key(state, clipboard, event)

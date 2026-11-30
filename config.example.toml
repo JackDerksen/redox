@@ -114,7 +114,7 @@ height_percent = 60
 
 # Other popup names: about, command_line, diagnostics, code_actions,
 # lsp_marketplace, and perf. undo_tree accepts width settings but currently ignores
-# them when opening; resize its panes to keep a preferred width for the session.
+# them when opening; drag its edge to keep a preferred width for the session.
 
 [keybindings.normal]
 open_finder = "<leader><leader>"
@@ -312,6 +312,7 @@ punctuation_special = "#b4d4cf"
 "undo_tree.redo_marker" = "#aeaed1"
 "undo_tree.edge" = "#878787"
 "undo_tree.timestamp" = "#606079"
+"undo_tree.border" = "#333738"
 "undo_tree.preview_title" = "#9bb4bc"
 "undo_tree.preview_label" = "#878787"
 "undo_tree.preview_text" = "#cdcdcd"

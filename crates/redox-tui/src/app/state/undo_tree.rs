@@ -1,25 +1,35 @@
+//! The undo tree: a docked panel showing the active editor buffer's history.
+//!
+//! The panel follows the editor: switching tabs, opening a file from the
+//! sidebar, or moving to another split shows that buffer's history, and the
+//! panel stays open until it is toggled off. While the panel has focus, its
+//! tree buffer becomes the active buffer for the length of each key, so the
+//! usual motions and counts move the selection; then the editor's buffer is
+//! restored, so panes, tabs, and the status bar keep showing it.
+
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
+use minui::Event;
 use redox_core::{
-    BufferId, Pos, TextBuffer, TextDiff, UndoHistory, UndoNodeId, UndoRecord, UndoTreeEntry,
-    motion::Motion,
+    BufferId, BufferKind, Pos, TextBuffer, TextDiff, UndoHistory, UndoNodeId, UndoRecord,
+    UndoTreeEntry, motion::Motion,
 };
 
-use super::{
-    EditorMode, EditorState, PaneId, PaneOptions, PaneView, SplitAxis, SplitNode, SplitSize,
-};
-use crate::ui::UNDO_TREE_HEADER_ROWS;
+use super::{EditorMode, EditorState};
+use crate::config::MIN_SIDEBAR_WIDTH;
+use crate::input::InputAction;
 use crate::ui::style::UndoTreeStyle;
-use crate::ui::widgets::undo_tree::undo_tree_preview_content_width;
+use crate::ui::widgets::panel::{PANEL_FRAME_COLUMNS, PanelSide};
+use crate::ui::widgets::undo_tree::{UndoTreePanelLayout, undo_tree_preview_content_width};
+use crate::view::buffer::visible_buffer_lines;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UndoTreeSurfaceRole {
-    Tree,
-    Preview,
-}
+/// Columns left for the editor beside the panel.
+const MIN_EDITOR_COLUMNS: u16 = 20;
+const UNDO_TREE_BUFFER_NAME: &str = "[undo-tree]";
+const UNDO_TREE_DIFF_BUFFER_NAME: &str = "[undo-tree-diff]";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UndoTreeLineRole {
@@ -37,32 +47,378 @@ pub struct UndoTreeLineSpan {
     pub role: UndoTreeLineRole,
 }
 
+/// The part of the panel under the pointer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UndoTreeSection {
+    Header,
+    Tree,
+    Preview,
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct UndoTreeState {
+    /// The rendered tree, one line per row.
     pub(super) buffer_id: BufferId,
+    /// The selected change's before and after text.
     pub(super) diff_buffer_id: BufferId,
+    /// The editor buffer whose history is shown.
     pub(super) source_buffer_id: BufferId,
-    pub(super) pane_id: PaneId,
-    pub(super) diff_pane_id: PaneId,
+    focused: bool,
+    /// The editor buffer to restore while the tree's buffer is active for a key.
+    swap: Option<BufferId>,
     pub(super) selected_node: UndoNodeId,
     pub(super) display_rows: Vec<Option<UndoNodeId>>,
     diff_separator_row: Option<usize>,
     line_spans: Arc<[Vec<UndoTreeLineSpan>]>,
     rendered_at_ms: u128,
+    /// The panel's sections as drawn last frame.
+    layout: Option<UndoTreePanelLayout>,
+}
+
+/// What the undo tree widget needs for one frame.
+pub(crate) struct UndoTreeFrame {
+    /// The file whose history is shown.
+    pub(crate) title: String,
+    pub(crate) focused: bool,
+    pub(crate) tree_lines: Vec<String>,
+    pub(crate) tree_first_line: usize,
+    pub(crate) selected_line: usize,
+    pub(crate) line_spans: Arc<[Vec<UndoTreeLineSpan>]>,
+    pub(crate) preview_lines: Vec<String>,
+    pub(crate) preview_first_line: usize,
+    pub(crate) preview_scroll_x: usize,
+    pub(crate) preview_separator_row: Option<usize>,
 }
 
 impl EditorState {
+    pub(crate) fn undo_tree_is_visible(&self) -> bool {
+        self.undo_tree.is_some()
+    }
+
+    pub(crate) fn undo_tree_is_focused(&self) -> bool {
+        self.undo_tree.as_ref().is_some_and(|tree| tree.focused)
+    }
+
+    /// The tree's buffer is active for the key being handled.
     pub(super) fn undo_tree_is_active(&self) -> bool {
         self.undo_tree
             .as_ref()
             .is_some_and(|tree| tree.buffer_id == self.session.active_id())
     }
 
-    pub(super) fn command_toggle_undo_tree(&mut self) {
-        if self.close_undo_tree_if_open() {
+    /// The undo tree docks opposite the sidebar, so both can stay open.
+    pub(crate) fn undo_tree_side(&self) -> PanelSide {
+        PanelSide::from(self.sidebar_position()).opposite()
+    }
+
+    /// How many changes the tree lists, the original included.
+    #[cfg(test)]
+    pub(crate) fn undo_tree_frame_rows_for_test(&self) -> usize {
+        self.undo_tree.as_ref().map_or(0, |tree| {
+            tree.display_rows.iter().filter(|row| row.is_some()).count()
+        })
+    }
+
+    /// The editor buffer whose history the panel shows.
+    #[cfg(test)]
+    pub(crate) fn undo_tree_source(&self) -> Option<BufferId> {
+        self.undo_tree.as_ref().map(|tree| tree.source_buffer_id)
+    }
+
+    /// Columns the panel occupies, frame included, in a `total`-wide area
+    /// that other panels have already taken their share of.
+    pub(crate) fn undo_tree_width(&self, total: u16) -> u16 {
+        if self.undo_tree.is_none() || self.zen.enabled {
+            return 0;
+        }
+        let available = total.saturating_sub(MIN_EDITOR_COLUMNS);
+        if available < MIN_SIDEBAR_WIDTH {
+            return 0;
+        }
+        let style = UndoTreeStyle::default();
+        let preferred = self.undo_tree_width.unwrap_or_else(|| {
+            let share = (u32::from(total) * u32::from(style.width_percent) / 100) as u16;
+            share.clamp(style.min_width, style.max_width.max(style.min_width))
+        });
+        preferred.clamp(MIN_SIDEBAR_WIDTH, available)
+    }
+
+    /// Dragging the edge: narrower than the minimum closes the panel and
+    /// forgets the width; dragging back out in the same drag reopens it.
+    pub(crate) fn drag_undo_tree_width(&mut self, width: u16) {
+        if width < MIN_SIDEBAR_WIDTH {
+            if self.undo_tree.is_some() {
+                self.close_undo_tree();
+                self.undo_tree_width = None;
+            }
             return;
         }
-        self.open_undo_tree();
+        if self.undo_tree.is_none() {
+            self.open_undo_tree(false);
+            if self.undo_tree.is_none() {
+                return;
+            }
+        }
+        self.undo_tree_width = Some(width);
+        self.request_redraw();
+    }
+
+    /// `<leader>u` and `:undo-tree`: open and focus, focus, or close.
+    pub(super) fn command_toggle_undo_tree(&mut self) {
+        if self.undo_tree.is_none() {
+            self.open_undo_tree(true);
+        } else if self.undo_tree_is_focused() {
+            self.close_undo_tree();
+        } else {
+            self.focus_undo_tree();
+        }
+    }
+
+    fn open_undo_tree(&mut self, focus: bool) {
+        if self.undo_tree.is_some() {
+            if focus {
+                self.focus_undo_tree();
+            }
+            return;
+        }
+        let Some(source_buffer_id) = self.undo_tree_editor_buffer() else {
+            self.set_status("undo tree opens from an editor buffer");
+            return;
+        };
+        let buffer_id = self
+            .session
+            .open_detached_ui_buffer(UNDO_TREE_BUFFER_NAME, "");
+        let diff_buffer_id = self
+            .session
+            .open_detached_ui_buffer(UNDO_TREE_DIFF_BUFFER_NAME, "");
+        for id in [buffer_id, diff_buffer_id] {
+            let view = self.views.entry(id).or_default();
+            view.cursor.follow.top_margin_rows = 0;
+            view.cursor.follow.bottom_margin_rows = 0;
+        }
+        self.undo_tree = Some(UndoTreeState {
+            buffer_id,
+            diff_buffer_id,
+            source_buffer_id,
+            focused: false,
+            swap: None,
+            selected_node: self.undo_history_current(source_buffer_id),
+            display_rows: Vec::new(),
+            diff_separator_row: None,
+            line_spans: Arc::new([]),
+            rendered_at_ms: current_time_ms(),
+            layout: None,
+        });
+        self.refresh_undo_tree_surface(true);
+        if focus {
+            self.focus_undo_tree();
+        }
+        self.clear_status();
+        self.request_redraw();
+    }
+
+    pub(crate) fn close_undo_tree(&mut self) {
+        let Some(tree) = self.undo_tree.as_ref() else {
+            return;
+        };
+        if tree.swap.is_some() {
+            self.restore_from_undo_tree_buffer();
+        }
+        if self.undo_tree_is_focused() {
+            self.unfocus_undo_tree();
+        }
+        let Some(tree) = self.undo_tree.take() else {
+            return;
+        };
+        for id in [tree.buffer_id, tree.diff_buffer_id] {
+            if self.session.active_id() != id && self.session.close_buffer(id) {
+                self.views.remove(&id);
+            }
+        }
+        self.input.reset_prefixes();
+        self.clear_status();
+        self.request_redraw();
+    }
+
+    pub(crate) fn focus_undo_tree(&mut self) {
+        if self.undo_tree.is_none() {
+            return;
+        }
+        self.unfocus_sidebar();
+        self.close_completion();
+        self.terminal.set_focused(false);
+        if self.mode != EditorMode::Normal {
+            let (width, height) = self.viewport_size();
+            self.apply_input(InputAction::SetMode(EditorMode::Normal), width, height);
+        }
+        self.sync_undo_tree();
+        if let Some(tree) = self.undo_tree.as_mut() {
+            tree.focused = true;
+        }
+        self.input.reset_prefixes();
+        self.request_redraw();
+    }
+
+    pub(crate) fn unfocus_undo_tree(&mut self) {
+        let Some(tree) = self.undo_tree.as_mut() else {
+            return;
+        };
+        if !tree.focused {
+            return;
+        }
+        tree.focused = false;
+        self.input.reset_prefixes();
+        self.request_redraw();
+    }
+
+    /// Whether the next event belongs to the tree.
+    pub(crate) fn undo_tree_takes_event(&self, event: &Event) -> bool {
+        self.undo_tree_is_focused()
+            && !crate::input::is_mouse_event(event)
+            && !matches!(event, Event::Resize { .. })
+    }
+
+    /// Makes the tree's buffer active for one key. Returns whether it was
+    /// switched, so [`Self::leave_undo_tree_buffer`] knows to switch back.
+    pub(crate) fn enter_undo_tree_buffer(&mut self) -> bool {
+        self.sync_undo_tree();
+        let Some(tree) = self.undo_tree.as_ref() else {
+            return false;
+        };
+        let id = tree.buffer_id;
+        let current = self.session.active_id();
+        if tree.swap.is_some() || current == id {
+            return false;
+        }
+        self.sync_active_pane_view();
+        if let Some(tree) = self.undo_tree.as_mut() {
+            tree.swap = Some(current);
+        }
+        let _ = self.session.activate(id);
+        true
+    }
+
+    pub(crate) fn leave_undo_tree_buffer(&mut self, entered: bool) {
+        if !entered {
+            return;
+        }
+        let return_to = self.undo_tree.as_ref().and_then(|tree| tree.swap);
+        self.restore_from_undo_tree_buffer();
+        if return_to.is_some_and(|id| self.session.active_id() != id) {
+            // The key opened another buffer, so the editor takes focus.
+            self.unfocus_undo_tree();
+        }
+        self.sync_undo_tree();
+        self.request_redraw();
+    }
+
+    /// Returns from the tree's buffer to the editor's. `close` also hides the
+    /// panel, as `:q` does; otherwise the editor just takes focus.
+    pub(super) fn leave_undo_tree_surface(&mut self, close: bool) -> bool {
+        if !self.undo_tree_is_active() {
+            return false;
+        }
+        self.restore_from_undo_tree_buffer();
+        if close {
+            self.close_undo_tree();
+        } else {
+            self.unfocus_undo_tree();
+        }
+        self.mode = EditorMode::Normal;
+        true
+    }
+
+    fn restore_from_undo_tree_buffer(&mut self) {
+        let Some(tree) = self.undo_tree.as_mut() else {
+            return;
+        };
+        let Some(return_to) = tree.swap.take() else {
+            return;
+        };
+        if tree.buffer_id == self.session.active_id() {
+            let target = if self.session.buffer(return_to).is_some() {
+                return_to
+            } else {
+                self.undo_tree_fallback_buffer()
+            };
+            let _ = self.session.activate(target);
+            self.ensure_buffer_analysis(target);
+        }
+    }
+
+    fn undo_tree_fallback_buffer(&self) -> BufferId {
+        let tree = self.undo_tree.as_ref();
+        self.session
+            .buffer_ids()
+            .find(|id| {
+                tree.is_none_or(|tree| *id != tree.buffer_id && *id != tree.diff_buffer_id)
+                    && self
+                        .session
+                        .meta(*id)
+                        .is_some_and(|meta| meta.kind == BufferKind::File)
+            })
+            .unwrap_or_else(|| self.session.active_id())
+    }
+
+    /// The editor buffer the panel should show: the active buffer, when it
+    /// is one you edit rather than a surface.
+    fn undo_tree_editor_buffer(&self) -> Option<BufferId> {
+        let id = self.session.active_id();
+        (self.session.active_meta().kind == BufferKind::File
+            && self.dashboard_selection().is_none())
+        .then_some(id)
+    }
+
+    fn undo_history_current(&self, buffer_id: BufferId) -> UndoNodeId {
+        self.views
+            .get(&buffer_id)
+            .map(|view| view.undo_history.current())
+            .unwrap_or(0)
+    }
+
+    /// Follows the active editor buffer: a tab switch, a file opened from the
+    /// sidebar, or a move to another split shows that buffer's history.
+    pub(crate) fn sync_undo_tree(&mut self) {
+        let Some(tree) = self.undo_tree.as_ref() else {
+            return;
+        };
+        if tree.swap.is_some() || self.sidebar_buffer_is_active() {
+            return;
+        }
+        if self.session.active_id() == tree.buffer_id {
+            // The tree's buffer is only ever active for one key at a time.
+            let fallback = self.undo_tree_fallback_buffer();
+            let _ = self.session.activate(fallback);
+        }
+        let Some(tree) = self.undo_tree.as_ref() else {
+            return;
+        };
+        let source = tree.source_buffer_id;
+        match self.undo_tree_editor_buffer() {
+            Some(active) if active != source => self.retarget_undo_tree(active),
+            _ if self.session.buffer(source).is_none() => {
+                // The shown buffer closed and no editor buffer replaced it.
+                self.refresh_undo_tree_surface(true);
+            }
+            _ => {}
+        }
+    }
+
+    fn retarget_undo_tree(&mut self, source_buffer_id: BufferId) {
+        let current = self.undo_history_current(source_buffer_id);
+        let Some(tree) = self.undo_tree.as_mut() else {
+            return;
+        };
+        tree.source_buffer_id = source_buffer_id;
+        tree.selected_node = current;
+        let (buffer_id, diff_buffer_id) = (tree.buffer_id, tree.diff_buffer_id);
+        for id in [buffer_id, diff_buffer_id] {
+            let cursor = &mut self.views.entry(id).or_default().cursor;
+            cursor.scroll_x_cells = 0;
+            cursor.scroll_y_lines = 0;
+        }
+        self.refresh_undo_tree_surface(true);
+        self.request_redraw();
     }
 
     pub(super) fn refresh_undo_tree_for_buffer(&mut self, source_buffer_id: BufferId) {
@@ -81,15 +437,6 @@ impl EditorState {
         };
         let target = tree.selected_node;
         let source_buffer_id = tree.source_buffer_id;
-        if !self
-            .panes
-            .iter()
-            .any(|pane| pane.buffer_id == source_buffer_id)
-        {
-            self.set_status("undo tree source is not visible");
-            return;
-        }
-
         let cursor = {
             let Some(buffer) = self.session.buffer_mut(source_buffer_id) else {
                 self.set_status("undo tree source is not available");
@@ -100,7 +447,6 @@ impl EditorState {
         };
         let Some(cursor) = cursor else {
             self.set_status("undo tree node unavailable");
-            let _ = self.activate_pane(tree.pane_id);
             return;
         };
 
@@ -116,11 +462,20 @@ impl EditorState {
             view.visual_anchor = None;
             view.indent_width = None;
         }
+        // The split showing the buffer picks up its restored cursor.
+        let active_pane = self.active_pane;
+        if let Some(view) = self.views.get(&source_buffer_id)
+            && let Some(pane) = self
+                .panes
+                .iter_mut()
+                .find(|pane| pane.id == active_pane && pane.buffer_id == source_buffer_id)
+        {
+            pane.view.copy_from(view);
+        }
         self.mode = EditorMode::Normal;
         let _ = self.session.recompute_buffer_dirty(source_buffer_id);
         self.invalidate_buffer_render_caches(source_buffer_id);
         self.refresh_undo_tree_surface(false);
-        let _ = self.activate_pane(tree.pane_id);
         self.clear_status();
     }
 
@@ -142,79 +497,172 @@ impl EditorState {
         self.refresh_undo_tree_surface(false);
     }
 
-    pub(super) fn scroll_undo_tree_pane(
-        &mut self,
-        buffer_id: BufferId,
-        rows: isize,
-        columns: isize,
-        width: usize,
-        height: usize,
-    ) {
-        if height == 0 || width == 0 {
-            return;
-        }
-        let Some(tree) = self.undo_tree.as_ref() else {
-            return;
-        };
-        if buffer_id == tree.diff_buffer_id {
-            let pane_id = tree.diff_pane_id;
-            let separator_row = tree.diff_separator_row;
-            self.with_buffer_view_mut(buffer_id, |buffer, view| {
-                view.cursor.scroll_y_lines = view
-                    .cursor
-                    .scroll_y_lines
-                    .saturating_add_signed(rows)
-                    .min(buffer.len_lines().saturating_sub(height));
-                if columns != 0 {
-                    let max_width = (2..buffer.len_lines())
-                        .filter(|line| separator_row.is_some_and(|separator| *line != separator))
-                        .map(|line| view.cursor.line_cell_width(buffer, line))
-                        .max()
-                        .unwrap_or(0);
-                    view.cursor.scroll_x_cells = view
-                        .cursor
-                        .scroll_x_cells
-                        .saturating_add_signed(columns)
-                        .min(max_width.saturating_sub(undo_tree_preview_content_width(width)));
-                }
-            });
-            self.sync_rendered_pane_view(pane_id, buffer_id);
-        } else if buffer_id == tree.buffer_id && rows != 0 {
-            let height = height.saturating_sub(UNDO_TREE_HEADER_ROWS as usize);
-            if height == 0 {
-                return;
-            }
-            let view = self.views.entry(buffer_id).or_default();
-            let top = view
-                .cursor
-                .scroll_y_lines
-                .saturating_add_signed(rows)
-                .min(tree.display_rows.len().saturating_sub(height));
-            let bottom = top.saturating_add(height).min(tree.display_rows.len());
-            let target = view
-                .cursor
-                .cursor
-                .line
-                .clamp(top, bottom.saturating_sub(1).max(top));
-            let selected = tree.display_rows[top..bottom]
-                .iter()
-                .enumerate()
-                .filter_map(|(offset, node)| node.map(|node| (top + offset, node)))
-                .min_by_key(|(line, _)| line.abs_diff(target));
-            view.cursor.scroll_y_lines = top;
-            if let Some((_, node)) = selected {
-                self.select_undo_tree_node(node);
-            } else {
-                self.sync_rendered_pane_view(tree.pane_id, buffer_id);
-            }
+    pub(crate) fn set_undo_tree_layout(&mut self, layout: UndoTreePanelLayout) {
+        if let Some(tree) = self.undo_tree.as_mut() {
+            tree.layout = Some(layout);
         }
     }
 
-    pub(super) fn apply_undo_tree_motion(&mut self, motion: Motion, count: usize) -> bool {
+    pub(crate) fn undo_tree_layout(&self) -> Option<UndoTreePanelLayout> {
+        self.undo_tree.as_ref()?.layout
+    }
+
+    /// The panel's width last frame, frame included.
+    pub(crate) fn undo_tree_drawn_width(&self) -> Option<u16> {
+        let layout = self.undo_tree_layout()?;
+        Some(layout.content.width + PANEL_FRAME_COLUMNS)
+    }
+
+    /// Prepares the rows shown in the panel's sections, as laid out.
+    pub(crate) fn undo_tree_frame(&mut self, layout: UndoTreePanelLayout) -> Option<UndoTreeFrame> {
+        self.set_undo_tree_layout(layout);
+        let tree = self.undo_tree.as_ref()?;
+        let title = self
+            .session
+            .meta(tree.source_buffer_id)
+            .map(|meta| {
+                meta.path
+                    .as_deref()
+                    .and_then(|path| path.file_name())
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| meta.display_name.clone())
+            })
+            .unwrap_or_default();
+        let tree_view = self.views.get(&tree.buffer_id)?;
+        let tree_buffer = self.session.buffer(tree.buffer_id)?;
+        let (tree_first_line, tree_lines) = visible_buffer_lines(
+            tree_buffer,
+            tree_view.cursor.scroll_y_lines,
+            layout.tree_rows as usize,
+        );
+        let selected_line = tree
+            .display_rows
+            .iter()
+            .position(|node| *node == Some(tree.selected_node))
+            .unwrap_or(tree_view.cursor.cursor.line);
+        let preview_view = self.views.get(&tree.diff_buffer_id)?;
+        let preview_buffer = self.session.buffer(tree.diff_buffer_id)?;
+        let (preview_first_line, preview_lines) = visible_buffer_lines(
+            preview_buffer,
+            preview_view.cursor.scroll_y_lines,
+            layout.preview_rows as usize,
+        );
+        Some(UndoTreeFrame {
+            title,
+            focused: tree.focused,
+            tree_lines,
+            tree_first_line,
+            selected_line,
+            line_spans: tree.line_spans.clone(),
+            preview_lines,
+            preview_first_line,
+            preview_scroll_x: preview_view.cursor.scroll_x_cells,
+            preview_separator_row: tree.diff_separator_row,
+        })
+    }
+
+    /// Scrolls a section of the panel by wheel rows or columns. Scrolling the
+    /// tree moves the selection along to stay in view, without restoring it.
+    pub(crate) fn scroll_undo_tree(
+        &mut self,
+        section: UndoTreeSection,
+        rows: isize,
+        columns: isize,
+    ) {
         let Some(tree) = self.undo_tree.as_ref() else {
-            return false;
+            return;
         };
-        if tree.buffer_id != self.session.active_id() {
+        let Some(layout) = tree.layout else {
+            return;
+        };
+        match section {
+            UndoTreeSection::Header => {}
+            UndoTreeSection::Preview => {
+                let height = layout.preview_rows as usize;
+                let width = layout.content.width as usize;
+                if height == 0 || width == 0 {
+                    return;
+                }
+                let separator_row = tree.diff_separator_row;
+                let buffer_id = tree.diff_buffer_id;
+                self.with_buffer_view_mut(buffer_id, |buffer, view| {
+                    view.cursor.scroll_y_lines = view
+                        .cursor
+                        .scroll_y_lines
+                        .saturating_add_signed(rows)
+                        .min(buffer.len_lines().saturating_sub(height));
+                    if columns != 0 {
+                        let max_width = (2..buffer.len_lines())
+                            .filter(|line| {
+                                separator_row.is_some_and(|separator| *line != separator)
+                            })
+                            .map(|line| view.cursor.line_cell_width(buffer, line))
+                            .max()
+                            .unwrap_or(0);
+                        view.cursor.scroll_x_cells = view
+                            .cursor
+                            .scroll_x_cells
+                            .saturating_add_signed(columns)
+                            .min(max_width.saturating_sub(undo_tree_preview_content_width(width)));
+                    }
+                });
+            }
+            UndoTreeSection::Tree if rows != 0 => {
+                let height = layout.tree_rows as usize;
+                if height == 0 {
+                    return;
+                }
+                let buffer_id = tree.buffer_id;
+                let view = self.views.entry(buffer_id).or_default();
+                let top = view
+                    .cursor
+                    .scroll_y_lines
+                    .saturating_add_signed(rows)
+                    .min(tree.display_rows.len().saturating_sub(height));
+                let bottom = top.saturating_add(height).min(tree.display_rows.len());
+                let selected_line = tree
+                    .display_rows
+                    .iter()
+                    .position(|node| *node == Some(tree.selected_node))
+                    .unwrap_or(view.cursor.cursor.line);
+                let target = selected_line.clamp(top, bottom.saturating_sub(1).max(top));
+                let selected = tree.display_rows[top..bottom]
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(offset, node)| node.map(|node| (top + offset, node)))
+                    .min_by_key(|(line, _)| line.abs_diff(target));
+                view.cursor.scroll_y_lines = top;
+                if let Some((_, node)) = selected {
+                    self.select_undo_tree_node(node);
+                }
+            }
+            UndoTreeSection::Tree => {}
+        }
+        self.request_redraw();
+    }
+
+    /// Selects the node on tree row `index`, or the nearest one, without
+    /// restoring it.
+    pub(crate) fn click_undo_tree_row(&mut self, index: usize) {
+        self.focus_undo_tree();
+        let Some(tree) = self.undo_tree.as_ref() else {
+            return;
+        };
+        let line = index.min(tree.display_rows.len().saturating_sub(1));
+        if let Some((_, node)) = undo_tree_node_for_line(&tree.display_rows, line) {
+            self.select_undo_tree_node(node);
+        }
+    }
+
+    pub(crate) fn undo_tree_scroll_offset(&self) -> usize {
+        self.undo_tree
+            .as_ref()
+            .and_then(|tree| self.views.get(&tree.buffer_id))
+            .map_or(0, |view| view.cursor.scroll_y_lines)
+    }
+
+    pub(super) fn apply_undo_tree_motion(&mut self, motion: Motion, count: usize) -> bool {
+        if !self.undo_tree_is_active() {
             return false;
         }
 
@@ -239,158 +687,15 @@ impl EditorState {
         }
     }
 
-    pub fn undo_tree_surface_role(&self, buffer_id: BufferId) -> Option<UndoTreeSurfaceRole> {
-        let tree = self.undo_tree.as_ref()?;
-        if tree.buffer_id == buffer_id {
-            Some(UndoTreeSurfaceRole::Tree)
-        } else if tree.diff_buffer_id == buffer_id {
-            Some(UndoTreeSurfaceRole::Preview)
-        } else {
-            None
-        }
-    }
-
-    pub fn undo_tree_line_spans(
-        &self,
-        buffer_id: BufferId,
-    ) -> Option<&Arc<[Vec<UndoTreeLineSpan>]>> {
-        let tree = self.undo_tree.as_ref()?;
-        (tree.buffer_id == buffer_id).then_some(&tree.line_spans)
-    }
-
-    pub fn undo_tree_preview_separator_row(&self, buffer_id: BufferId) -> Option<usize> {
-        let tree = self.undo_tree.as_ref()?;
-        (tree.diff_buffer_id == buffer_id)
-            .then_some(tree.diff_separator_row)
-            .flatten()
-    }
-
-    pub fn pane_draws_as_active(&self, pane_id: PaneId) -> bool {
-        if pane_id == self.active_pane {
-            return true;
-        }
-        let Some(tree) = self.undo_tree.as_ref() else {
-            return false;
-        };
-        pane_id == tree.diff_pane_id && self.active_pane == tree.pane_id
-    }
-
-    fn open_undo_tree(&mut self) {
-        if self.active_buffer_is_surface() {
-            self.set_status("undo tree opens from an editor buffer");
-            return;
-        }
-        let source_buffer_id = self.session.active_id();
-        let undo_tree_style = UndoTreeStyle::default();
-        let source_pane_id = self.active_pane;
-        self.sync_active_pane_view();
-        let Some(editor_pane_id) = self.split_active_pane_with_options(
-            SplitAxis::Vertical,
-            PaneOptions::editor(),
-            self.undo_tree_width.unwrap_or_else(|| {
-                SplitSize::first_percent(
-                    undo_tree_style.width_percent,
-                    undo_tree_style.min_width,
-                    undo_tree_style.max_width,
-                )
-            }),
-        ) else {
-            return;
-        };
-        let surface_id = self.session.open_ui_buffer("undo-tree", "");
-        let pane_id = source_pane_id;
-
-        if let Some(pane) = self.panes.iter_mut().find(|pane| pane.id == pane_id) {
-            pane.buffer_id = surface_id;
-            pane.view = PaneView::default();
-            pane.options = PaneOptions {
-                resizable: true,
-                ..PaneOptions::ui()
-            };
-        }
-        self.views.entry(surface_id).or_default();
-        let _ = self.activate_pane(pane_id);
-        let Some(diff_pane_id) = self.split_active_pane_with_options(
-            SplitAxis::Horizontal,
-            PaneOptions {
-                resizable: true,
-                accessible: false,
-                ..PaneOptions::ui()
-            },
-            SplitSize::second_percent(
-                undo_tree_style.preview_height_percent,
-                undo_tree_style.preview_min_height,
-                undo_tree_style.preview_max_height,
-            ),
-        ) else {
-            let _ = self.activate_pane(pane_id);
-            self.close_active_split();
-            let _ = self.session.close_buffer(surface_id);
-            self.views.remove(&surface_id);
-            return;
-        };
-        let diff_buffer_id = self.session.open_ui_buffer("undo-tree-diff", "");
-        if let Some(pane) = self.panes.iter_mut().find(|pane| pane.id == diff_pane_id) {
-            pane.buffer_id = diff_buffer_id;
-            pane.view = PaneView::default();
-        }
-        self.views.entry(diff_buffer_id).or_default();
-        self.undo_tree = Some(UndoTreeState {
-            buffer_id: surface_id,
-            diff_buffer_id,
-            source_buffer_id,
-            pane_id,
-            diff_pane_id,
-            selected_node: self
-                .views
-                .get(&source_buffer_id)
-                .map(|view| view.undo_history.current())
-                .unwrap_or(0),
-            display_rows: Vec::new(),
-            diff_separator_row: None,
-            line_spans: Arc::new([]),
-            rendered_at_ms: current_time_ms(),
-        });
-        self.refresh_undo_tree_surface(true);
-        let _ = self.activate_pane(pane_id);
-        let _ = self.activate_pane_with_recent(editor_pane_id, false);
-        let _ = self.activate_pane(pane_id);
-        self.mode = EditorMode::Normal;
-        self.clear_status();
-    }
-
-    fn close_undo_tree_if_open(&mut self) -> bool {
-        let Some(tree) = self.undo_tree.clone() else {
-            return false;
-        };
-        self.close_undo_tree_panel(tree)
-    }
-
-    pub(super) fn close_undo_tree_panel(&mut self, tree: UndoTreeState) -> bool {
-        let _ = self.activate_pane(tree.diff_pane_id);
-        if self.panes.len() > 1 {
-            self.close_active_split();
-        }
-        let _ = self.session.close_buffer(tree.diff_buffer_id);
-        self.views.remove(&tree.diff_buffer_id);
-
-        self.undo_tree_width = undo_tree_split_size(&self.split_root, tree.pane_id);
-        let _ = self.activate_pane(tree.pane_id);
-        if self.panes.len() > 1 {
-            self.close_active_split();
-        }
-        let _ = self.session.close_buffer(tree.buffer_id);
-        self.views.remove(&tree.buffer_id);
-        self.undo_tree = None;
-        self.clear_status();
-        true
+    /// The tree's own buffers, which take no edits.
+    pub fn is_undo_tree_buffer(&self, buffer_id: BufferId) -> bool {
+        self.undo_tree
+            .as_ref()
+            .is_some_and(|tree| tree.buffer_id == buffer_id || tree.diff_buffer_id == buffer_id)
     }
 
     fn refresh_undo_tree_surface(&mut self, update_clock: bool) {
         let Some(tree) = self.undo_tree.as_ref().cloned() else {
-            return;
-        };
-        let Some(source_view) = self.views.get(&tree.source_buffer_id) else {
             return;
         };
         let rendered_at_ms = if update_clock {
@@ -398,23 +703,43 @@ impl EditorState {
         } else {
             tree.rendered_at_ms
         };
-        let entries = source_view.undo_history.tree_entries();
-        let rendered = render_undo_tree(&entries, rendered_at_ms);
-        let selected_node = if update_clock {
-            source_view.undo_history.current()
-        } else if rendered.display_rows.contains(&Some(tree.selected_node)) {
-            tree.selected_node
-        } else {
-            source_view.undo_history.current()
-        };
-        let preview_change = self
-            .session
-            .buffer(tree.source_buffer_id)
-            .and_then(|buffer| {
-                undo_tree_preview_change(buffer, &source_view.undo_history, selected_node)
-            });
-        let (diff_text, diff_separator_row) =
-            undo_tree_diff_text(selected_node, preview_change.as_ref());
+        let (rendered, selected_node, diff_text, diff_separator_row) =
+            match self.views.get(&tree.source_buffer_id) {
+                Some(source_view) if self.session.buffer(tree.source_buffer_id).is_some() => {
+                    let entries = source_view.undo_history.tree_entries();
+                    let rendered = render_undo_tree(&entries, rendered_at_ms);
+                    let selected_node = if update_clock {
+                        source_view.undo_history.current()
+                    } else if rendered.display_rows.contains(&Some(tree.selected_node)) {
+                        tree.selected_node
+                    } else {
+                        source_view.undo_history.current()
+                    };
+                    let preview_change =
+                        self.session
+                            .buffer(tree.source_buffer_id)
+                            .and_then(|buffer| {
+                                undo_tree_preview_change(
+                                    buffer,
+                                    &source_view.undo_history,
+                                    selected_node,
+                                )
+                            });
+                    let (diff_text, diff_separator_row) =
+                        undo_tree_diff_text(selected_node, preview_change.as_ref());
+                    (rendered, selected_node, diff_text, diff_separator_row)
+                }
+                _ => (
+                    RenderedUndoTree {
+                        text: String::new(),
+                        display_rows: Vec::new(),
+                        line_spans: Vec::new(),
+                    },
+                    0,
+                    String::new(),
+                    None,
+                ),
+            };
 
         if let Some(buffer) = self.session.buffer_mut(tree.buffer_id) {
             *buffer = TextBuffer::from_text(&rendered.text);
@@ -427,7 +752,12 @@ impl EditorState {
             }
             *buffer = TextBuffer::from_text(&diff_text);
         }
-        self.sync_rendered_pane_view(tree.diff_pane_id, tree.diff_buffer_id);
+        let row_count = rendered.display_rows.len();
+        let selected_row = rendered
+            .display_rows
+            .iter()
+            .position(|node| *node == Some(selected_node))
+            .unwrap_or(0);
         if let Some(tree) = self.undo_tree.as_mut() {
             tree.display_rows = rendered.display_rows;
             tree.diff_separator_row = diff_separator_row;
@@ -435,48 +765,19 @@ impl EditorState {
             tree.selected_node = selected_node;
             tree.rendered_at_ms = rendered_at_ms;
         }
-        let selected_row = self
-            .undo_tree
-            .as_ref()
-            .and_then(|tree| {
-                tree.display_rows
-                    .iter()
-                    .position(|node| *node == Some(selected_node))
-            })
-            .unwrap_or(0);
+        let viewport_rows = tree.layout.map_or(self.editor_area_height_rows, |layout| {
+            layout.tree_rows as usize
+        });
+        let view = self.views.entry(tree.buffer_id).or_default();
         let scroll_y = undo_tree_scroll_top_for_row(
-            self.views
-                .get(&tree.buffer_id)
-                .map(|view| view.cursor.scroll_y_lines)
-                .unwrap_or(0),
+            view.cursor.scroll_y_lines,
             selected_row,
-            self.undo_tree_pane_height(tree.pane_id)
-                .saturating_sub(UNDO_TREE_HEADER_ROWS as usize),
-            self.undo_tree
-                .as_ref()
-                .map(|tree| tree.display_rows.len())
-                .unwrap_or(0),
+            viewport_rows,
+            row_count,
         );
-        let cursor = {
-            let view = self.views.entry(tree.buffer_id).or_default();
-            view.cursor.cursor = Pos::new(selected_row, 0);
-            view.cursor.scroll_y_lines = scroll_y;
-            view.cursor.clone()
-        };
-        if let Some(pane) = self.panes.iter_mut().find(|pane| pane.id == tree.pane_id) {
-            pane.view.cursor = cursor;
-        }
-    }
-
-    fn undo_tree_pane_height(&self, pane_id: PaneId) -> usize {
-        self.pane_rects(
-            self.editor_area_width_cells as u16,
-            self.editor_area_height_rows as u16,
-        )
-        .into_iter()
-        .find(|rect| rect.pane_id == pane_id)
-        .map(|rect| rect.height as usize)
-        .unwrap_or(self.editor_area_height_rows)
+        view.cursor.cursor = Pos::new(selected_row, 0);
+        view.cursor.scroll_y_lines = scroll_y;
+        self.request_redraw();
     }
 
     fn move_undo_tree_selection_by_rows(&mut self, delta: isize) {
@@ -550,24 +851,6 @@ impl EditorState {
         tree.selected_node = node;
         self.refresh_undo_tree_surface(false);
     }
-}
-
-fn undo_tree_split_size(node: &SplitNode, pane_id: PaneId) -> Option<SplitSize> {
-    let SplitNode::Split {
-        axis,
-        size,
-        first,
-        second,
-    } = node
-    else {
-        return None;
-    };
-    if *axis == SplitAxis::Vertical
-        && matches!(first.as_ref(), SplitNode::Pane(id) if *id == pane_id)
-    {
-        return Some(*size);
-    }
-    undo_tree_split_size(first, pane_id).or_else(|| undo_tree_split_size(second, pane_id))
 }
 
 fn undo_tree_scroll_top_for_row(

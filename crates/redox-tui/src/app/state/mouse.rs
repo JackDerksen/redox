@@ -5,14 +5,15 @@ use minui::{Event, MouseButton};
 use redox_core::{BufferKind, Pos, TextBuffer};
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::resize::ResizeTarget;
+use super::resize::{DockedPanel, ResizeTarget};
 use super::{
-    EditorMode, EditorState, PaneId, PaneRect, UndoTreeSurfaceRole, char_col_at_or_before_cell,
+    EditorMode, EditorState, PaneId, PaneRect, UndoTreeSection, char_col_at_or_before_cell,
 };
 use crate::input::InputAction;
 use crate::input::cursor::CursorController;
+use crate::ui::widgets::panel::PanelSide;
 use crate::ui::widgets::popup::{MousePopup, MouseScroll, MouseTarget, PopupMouseLayout};
-use crate::ui::{STATUS_BAR_HEIGHT_CELLS, STATUS_BAR_HEIGHT_ROWS, UNDO_TREE_HEADER_ROWS};
+use crate::ui::{STATUS_BAR_HEIGHT_CELLS, STATUS_BAR_HEIGHT_ROWS};
 
 mod popups;
 
@@ -47,6 +48,8 @@ pub(crate) struct ChromeMouse {
     pub(crate) sidebar: Option<ChromeRect>,
     /// Whether the sidebar's rect ends in its gap cell; git signs can take it.
     pub(crate) sidebar_gap: bool,
+    /// The undo tree panel, its frame included.
+    pub(crate) undo_tree: Option<ChromeRect>,
     pub(crate) tabline: Option<(ChromeRect, Vec<crate::ui::widgets::tabline::TabHit>)>,
 }
 
@@ -213,16 +216,39 @@ impl EditorState {
                         && y >= area.y
                         && y < area.y + area.height
                 });
+                // The undo tree always keeps its gap cell.
+                let undo_tree_left = self.undo_tree_side() == PanelSide::Left;
+                let undo_tree_border = self.mouse.chrome.undo_tree.filter(|area| {
+                    let edge = if undo_tree_left {
+                        area.x + area.width - 2
+                    } else {
+                        area.x
+                    };
+                    area.width > 2
+                        && (edge..=edge + 1).contains(&x)
+                        && y >= area.y
+                        && y < area.y + area.height
+                });
+                let outer = |area: ChromeRect, docked_left: bool| {
+                    if docked_left {
+                        area.x
+                    } else {
+                        area.x + area.width
+                    }
+                };
                 let target = if self.terminal.separator_contains(x, y) {
                     Some(ResizeTarget::Terminal)
                 } else if let Some(area) = sidebar_border {
-                    Some(ResizeTarget::Sidebar {
-                        outer: if docked_left {
-                            area.x
-                        } else {
-                            area.x + area.width
-                        },
+                    Some(ResizeTarget::Panel {
+                        panel: DockedPanel::Sidebar,
+                        outer: outer(area, docked_left),
                         docked_left,
+                    })
+                } else if let Some(area) = undo_tree_border {
+                    Some(ResizeTarget::Panel {
+                        panel: DockedPanel::UndoTree,
+                        outer: outer(area, undo_tree_left),
+                        docked_left: undo_tree_left,
                     })
                 } else if self.mouse_editor_is_visible()
                     && !self
@@ -263,7 +289,7 @@ impl EditorState {
                 };
                 let (column, row) = match target {
                     ResizeTarget::Terminal => (x.saturating_sub(self.mouse.origin), y),
-                    ResizeTarget::Sidebar { .. } => (x, y),
+                    ResizeTarget::Panel { .. } => (x, y),
                     ResizeTarget::Editor(_) => (
                         x.saturating_sub(self.mouse.origin),
                         y.saturating_sub(self.mouse.top),
@@ -291,7 +317,7 @@ impl EditorState {
                 | EditorMode::Visual
                 | EditorMode::VisualLine
                 | EditorMode::VisualBlock
-        ) && (!self.active_buffer_is_surface() || self.undo_tree_is_active())
+        ) && !self.active_buffer_is_surface()
             && self.dashboard_selection().is_none()
             && !self.rain_is_active()
     }
@@ -348,6 +374,11 @@ impl EditorState {
             _ => return false,
         };
         let sidebar = self.mouse.chrome.sidebar.filter(|area| area.contains(x, y));
+        let undo_tree = self
+            .mouse
+            .chrome
+            .undo_tree
+            .filter(|area| area.contains(x, y));
         let tabline = self
             .mouse
             .chrome
@@ -360,9 +391,14 @@ impl EditorState {
                     .find(|hit| local >= hit.x && local < hit.x + hit.width)
                     .map(|hit| (*hit, local == hit.close_x))
             });
+        if let Some(area) = undo_tree {
+            self.handle_undo_tree_mouse(event, area, x, y);
+            return true;
+        }
         if sidebar.is_none() && tabline.is_none() {
             if matches!(event, Event::MouseClick { .. }) {
                 self.unfocus_sidebar();
+                self.unfocus_undo_tree();
             }
             return false;
         }
@@ -370,6 +406,7 @@ impl EditorState {
         match *event {
             Event::MouseClick { button, .. } => {
                 if let Some(area) = sidebar {
+                    self.unfocus_undo_tree();
                     if button == MouseButton::Left {
                         let row = y - area.y;
                         if row < crate::app::state::sidebar::SIDEBAR_HEADER_ROWS {
@@ -395,6 +432,7 @@ impl EditorState {
                         MouseButton::Left if on_close => self.close_tab(hit.id),
                         MouseButton::Left => {
                             self.unfocus_sidebar();
+                            self.unfocus_undo_tree();
                             self.switch_to_tab(hit.id);
                             self.begin_tab_drag(hit.id);
                         }
@@ -418,6 +456,45 @@ impl EditorState {
         }
         self.request_redraw();
         true
+    }
+
+    /// Handles the pointer over the undo tree panel: a click focuses it and
+    /// selects the row's change without restoring it, and the wheel scrolls
+    /// the section under the pointer.
+    fn handle_undo_tree_mouse(&mut self, event: &Event, area: ChromeRect, x: u16, y: u16) {
+        self.mouse.last_click = None;
+        let Some(layout) = self.undo_tree_layout() else {
+            return;
+        };
+        let row = y.saturating_sub(area.y);
+        let column = x.saturating_sub(area.x);
+        let on_content =
+            column >= layout.content.x && column < layout.content.x + layout.content.width;
+        let section = layout.section_at(row);
+        match *event {
+            Event::MouseClick {
+                button: MouseButton::Left,
+                ..
+            } => {
+                self.close_completion();
+                if section == UndoTreeSection::Tree && on_content {
+                    let index = self.undo_tree_scroll_offset() + usize::from(row - layout.tree_top);
+                    self.click_undo_tree_row(index);
+                } else {
+                    self.focus_undo_tree();
+                }
+            }
+            Event::MouseScroll { delta, .. } => {
+                let distance = self.mouse.scroll_distance(false, delta);
+                self.scroll_undo_tree(section, distance, 0);
+            }
+            Event::MouseScrollHorizontal { delta, .. } => {
+                let distance = self.mouse.scroll_distance(true, delta);
+                self.scroll_undo_tree(section, 0, distance);
+            }
+            _ => {}
+        }
+        self.request_redraw();
     }
 
     /// Scrolls the tab bar one tab from the first one drawn last frame.
@@ -578,21 +655,16 @@ impl EditorState {
                 }
                 self.close_completion();
                 self.close_active_snippet();
-                let clamp_normal = !was_insert && !self.undo_tree_is_active();
                 self.with_active_buffer_view_mut(|buffer, view| {
                     view.cursor.place_cursor(position);
-                    if clamp_normal {
+                    if !was_insert {
                         view.cursor.clamp_for_normal_mode(buffer);
                     }
                 });
-                if self.undo_tree_is_active() {
-                    self.clamp_undo_tree_cursor();
-                } else {
-                    if was_insert {
-                        self.mode = EditorMode::Insert;
-                    }
-                    self.mouse.drag = Some((pane, position));
+                if was_insert {
+                    self.mode = EditorMode::Insert;
                 }
+                self.mouse.drag = Some((pane, position));
                 self.clear_status();
                 self.input.reset_prefixes();
                 self.sync_active_pane_view();
@@ -736,8 +808,7 @@ impl EditorState {
         } else {
             pane.buffer_id
         };
-        let is_tree = self.undo_tree_surface_role(buffer_id) == Some(UndoTreeSurfaceRole::Tree);
-        if self.session.meta(buffer_id)?.kind != BufferKind::File && !is_tree {
+        if self.session.meta(buffer_id)?.kind != BufferKind::File {
             return None;
         }
         let buffer = self.session.buffer(buffer_id)?;
@@ -762,11 +833,10 @@ impl EditorState {
         if rect.width <= gutter {
             return None;
         }
-        let header = if is_tree { UNDO_TREE_HEADER_ROWS } else { 0 };
         let line = buffer.clamp_line(
             cursor.scroll_y_lines.saturating_add(
                 row.clamp(rect.y, rect.y + rect.height - 1)
-                    .saturating_sub(rect.y + header) as usize,
+                    .saturating_sub(rect.y) as usize,
             ),
         );
         let cell = cursor.scroll_x_cells.saturating_add(
@@ -879,15 +949,7 @@ impl EditorState {
         } else {
             pane.buffer_id
         };
-        if self.undo_tree_surface_role(buffer_id).is_some() {
-            self.scroll_undo_tree_pane(
-                buffer_id,
-                rows,
-                columns,
-                rect.width as usize,
-                rect.height as usize,
-            );
-        } else if pane.options.accessible
+        if pane.options.accessible
             && self
                 .session
                 .meta(buffer_id)

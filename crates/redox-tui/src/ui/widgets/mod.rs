@@ -9,6 +9,7 @@ pub mod finder;
 pub mod lsp;
 pub mod marketplace;
 pub mod pane;
+pub(crate) mod panel;
 pub mod perf;
 pub mod popup;
 pub(crate) mod sidebar;
@@ -32,7 +33,4 @@ pub(crate) use pane::draw_pane_split_lines;
 pub(crate) use perf::{draw_perf_popup_view, perf_popup_layout};
 pub(crate) use status_bar::build_editor_status_bar;
 pub(crate) use toast::draw_status_toast;
-pub(crate) use undo_tree::{
-    UNDO_TREE_HEADER_ROWS, draw_undo_tree_lines, draw_undo_tree_preview_lines,
-};
 pub(crate) use which_key::draw_which_key_popup;

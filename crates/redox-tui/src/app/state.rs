@@ -64,8 +64,10 @@ pub(crate) mod substitute;
 mod surface;
 mod undo_tree;
 mod updates;
+use crate::ui::widgets::panel::PanelSide;
+pub(crate) use undo_tree::UndoTreeSection;
 use undo_tree::UndoTreeState;
-pub use undo_tree::{UndoTreeLineRole, UndoTreeLineSpan, UndoTreeSurfaceRole};
+pub use undo_tree::{UndoTreeLineRole, UndoTreeLineSpan};
 
 const PREFETCH_PER_FRAME_BYTES: usize = 64 * 1024;
 const DEMAND_LOAD_BUDGET_BYTES: usize = 256 * 1024;
@@ -320,14 +322,6 @@ impl PaneOptions {
             has_line_numbers: true,
         }
     }
-
-    pub const fn ui() -> Self {
-        Self {
-            resizable: false,
-            accessible: true,
-            has_line_numbers: false,
-        }
-    }
 }
 
 impl Default for PaneOptions {
@@ -344,30 +338,6 @@ pub struct SplitSize {
     pub second_percent: Option<u16>,
     pub min: Option<u16>,
     pub max: Option<u16>,
-}
-
-impl SplitSize {
-    pub const fn first_percent(percent: u16, min: u16, max: u16) -> Self {
-        Self {
-            first: None,
-            second: None,
-            first_percent: Some(percent),
-            second_percent: None,
-            min: Some(min),
-            max: Some(max),
-        }
-    }
-
-    pub const fn second_percent(percent: u16, min: u16, max: u16) -> Self {
-        Self {
-            first: None,
-            second: None,
-            first_percent: None,
-            second_percent: Some(percent),
-            min: Some(min),
-            max: Some(max),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -423,7 +393,8 @@ pub struct EditorState {
     /// Where pinned tabs, the pinboard, and the session are kept, once known.
     project: Option<crate::project::Project>,
     undo_tree: Option<UndoTreeState>,
-    undo_tree_width: Option<SplitSize>,
+    /// Set by dragging the undo tree's edge, and kept for the session.
+    undo_tree_width: Option<u16>,
     finder: Option<FinderState>,
     finder_index_worker: Option<FinderIndexWorker>,
     finder_index_files: Vec<finder::FinderFileCandidate>,
@@ -679,7 +650,7 @@ impl EditorState {
                 .explorer
                 .as_ref()
                 .is_some_and(|explorer| explorer.buffer_id == buffer_id)
-            || self.undo_tree_surface_role(buffer_id).is_some()
+            || self.is_undo_tree_buffer(buffer_id)
         {
             0
         } else {
@@ -1014,13 +985,6 @@ impl EditorState {
     }
 
     pub fn close_active_split(&mut self) {
-        if let Some(tree) = self.undo_tree.clone()
-            && self.panes.len() == 3
-            && self.active_pane != tree.pane_id
-            && self.active_pane != tree.diff_pane_id
-        {
-            self.close_undo_tree_panel(tree);
-        }
         if self.panes.len() <= 1 {
             self.set_status("cannot close the last split");
             return;
@@ -1043,11 +1007,6 @@ impl EditorState {
     }
 
     pub(super) fn close_other_splits(&mut self) {
-        if let Some(tree) = self.undo_tree.clone() {
-            let active = self.active_pane;
-            self.close_undo_tree_panel(tree);
-            let _ = self.activate_pane(active);
-        }
         self.sync_active_pane_view();
         self.panes.retain(|pane| pane.id == self.active_pane);
         self.split_root = SplitNode::Pane(self.active_pane);
@@ -1065,16 +1024,27 @@ impl EditorState {
             }
             return;
         }
-        let (toward_sidebar, toward_editor) = match self.sidebar_position() {
-            crate::config::SidebarPosition::Left => (SplitDirection::Left, SplitDirection::Right),
-            crate::config::SidebarPosition::Right => (SplitDirection::Right, SplitDirection::Left),
+        let toward = |side: PanelSide| match side {
+            PanelSide::Left => SplitDirection::Left,
+            PanelSide::Right => SplitDirection::Right,
         };
-        if self.sidebar_is_focused() {
+        let sidebar_side = PanelSide::from(self.sidebar_position());
+        let undo_tree_side = self.undo_tree_side();
+        let focused_panel = if self.sidebar_is_focused() {
+            Some(sidebar_side)
+        } else if self.undo_tree_is_focused() {
+            Some(undo_tree_side)
+        } else {
+            None
+        };
+        if let Some(side) = focused_panel {
             if direction == SplitDirection::Down && self.terminal.is_visible() {
                 self.unfocus_sidebar();
+                self.unfocus_undo_tree();
                 self.terminal.set_focused(true);
-            } else if direction == toward_editor {
+            } else if direction == toward(side.opposite()) {
                 self.unfocus_sidebar();
+                self.unfocus_undo_tree();
             }
             return;
         }
@@ -1167,9 +1137,12 @@ impl EditorState {
         } else if direction == SplitDirection::Down && self.terminal.is_visible() {
             self.close_completion();
             self.unfocus_sidebar();
+            self.unfocus_undo_tree();
             self.terminal.set_focused(true);
-        } else if direction == toward_sidebar && self.sidebar_is_visible() {
+        } else if direction == toward(sidebar_side) && self.sidebar_is_visible() {
             self.focus_sidebar();
+        } else if direction == toward(undo_tree_side) && self.undo_tree_is_visible() {
+            self.focus_undo_tree();
         }
     }
 
@@ -1246,10 +1219,7 @@ impl EditorState {
 
     /// The dimming a pane settles at once any focus fade has finished.
     pub(crate) fn resting_pane_focus_dimming(&self, pane_id: PaneId) -> f32 {
-        if !self.terminal_focused
-            && !self.popup_background_dimmed
-            && self.pane_draws_as_active(pane_id)
-        {
+        if !self.terminal_focused && !self.popup_background_dimmed && pane_id == self.active_pane {
             0.0
         } else {
             1.0
@@ -1280,9 +1250,10 @@ impl EditorState {
         });
     }
 
-    /// The sidebar's dimming: it recedes behind popups and while the
-    /// terminal has focus, but not when an editor pane takes focus from it.
-    pub(crate) fn sidebar_dimming(&self, now: Instant) -> f32 {
+    /// A docked panel's dimming, for the sidebar and the undo tree: panels
+    /// recede behind popups and while the terminal has focus, but not when an
+    /// editor pane takes focus from them.
+    pub(crate) fn panel_dimming(&self, now: Instant) -> f32 {
         let behind_terminal = if self.terminal.is_visible() {
             1.0 - self.terminal_focus_dimming(now)
         } else {

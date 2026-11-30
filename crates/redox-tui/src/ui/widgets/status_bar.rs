@@ -222,8 +222,10 @@ pub struct EditorStatusBar {
     segments: Vec<Segment>,
     bg_colors: Option<TextStyle>,
     height: u16,
-    /// Columns of the bar left of the window it is drawn in, under a sidebar.
+    /// Columns of the bar left of the window it is drawn in, under a panel.
     lead: u16,
+    /// Columns of the bar right of the window it is drawn in, under a panel.
+    trail: u16,
 }
 
 impl Default for EditorStatusBar {
@@ -239,12 +241,19 @@ impl EditorStatusBar {
             bg_colors: None,
             height: 1,
             lead: 0,
+            trail: 0,
         }
     }
 
     /// Lays the bar out as if it began `lead` columns left of the window.
     pub fn with_lead(mut self, lead: u16) -> Self {
         self.lead = lead;
+        self
+    }
+
+    /// Lays the bar out as if it ran on `trail` columns past the window.
+    pub fn with_trail(mut self, trail: u16) -> Self {
+        self.trail = trail;
         self
     }
 
@@ -416,7 +425,7 @@ impl EditorStatusBar {
 
 impl Widget for EditorStatusBar {
     fn draw(&self, window: &mut dyn Window) -> Result<()> {
-        if self.lead > 0 {
+        if self.lead > 0 || self.trail > 0 {
             let (width, height) = window.get_size();
             let mut shifted = PartialWindow {
                 view: WindowView {
@@ -428,10 +437,14 @@ impl Widget for EditorStatusBar {
                     width,
                     height,
                 },
-                size: (width.saturating_add(self.lead), height),
+                size: (
+                    width.saturating_add(self.lead).saturating_add(self.trail),
+                    height,
+                ),
             };
             return Self {
                 lead: 0,
+                trail: 0,
                 ..self.clone()
             }
             .draw(&mut shifted);
@@ -464,12 +477,14 @@ pub fn build_editor_status_bar(state: &EditorState, style: &UiStyle) -> EditorSt
     let Some(buffer) = state.session.buffer(buffer_id) else {
         return EditorStatusBar::new()
             .with_lead(state.sidebar_status_lead())
+            .with_trail(state.panel_status_trail())
             .with_height(STATUS_BAR_HEIGHT_CELLS)
             .with_bg(style.status_line.bar);
     };
     let Some(meta) = state.session.meta(buffer_id) else {
         return EditorStatusBar::new()
             .with_lead(state.sidebar_status_lead())
+            .with_trail(state.panel_status_trail())
             .with_height(STATUS_BAR_HEIGHT_CELLS)
             .with_bg(style.status_line.bar);
     };
@@ -579,6 +594,7 @@ pub fn build_editor_status_bar(state: &EditorState, style: &UiStyle) -> EditorSt
 
     let status_bar = EditorStatusBar::new()
         .with_lead(state.sidebar_status_lead())
+        .with_trail(state.panel_status_trail())
         .with_height(STATUS_BAR_HEIGHT_CELLS)
         .with_bg(style.status_line.bar);
     let status_bar = status_bar.add_module(mode_module);

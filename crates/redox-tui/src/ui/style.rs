@@ -682,6 +682,8 @@ impl Default for LspMarketplaceStyle {
     }
 }
 
+/// The undo tree panel. `text.bg` is its surface, which matches the
+/// sidebar's by default.
 #[derive(Debug, Clone, Copy)]
 pub struct UndoTreeStyle {
     pub width_percent: u16,
@@ -699,6 +701,7 @@ pub struct UndoTreeStyle {
     pub redo_marker: TextStyle,
     pub edge: TextStyle,
     pub timestamp: TextStyle,
+    pub border: TextStyle,
     pub preview_title: TextStyle,
     pub preview_label: TextStyle,
     pub preview_text: TextStyle,
@@ -710,6 +713,9 @@ pub struct UndoTreeStyle {
 
 impl UndoTreeStyle {
     pub fn from_theme(theme: BaseTheme) -> Self {
+        // The same surface, title, and edge as the sidebar.
+        let surface = theme.black;
+        let muted = dim_foreground_color(theme.white, theme.light_gray, 0.5);
         Self {
             width_percent: 32,
             min_width: 32,
@@ -717,22 +723,23 @@ impl UndoTreeStyle {
             preview_height_percent: 42,
             preview_min_height: 8,
             preview_max_height: 14,
-            title: TextStyle::new(theme.white, theme.bg).bold(),
-            text: TextStyle::new(theme.white, theme.bg),
-            selected: TextStyle::new(theme.white, theme.scope),
-            selected_indicator: TextStyle::new(theme.blue, theme.bg),
-            node: TextStyle::new(theme.light_gray, theme.bg),
-            node_label: TextStyle::new(theme.white, theme.bg),
-            redo_marker: TextStyle::new(theme.purple, theme.bg),
-            edge: TextStyle::new(theme.mid_gray, theme.bg),
-            timestamp: TextStyle::new(theme.light_gray, theme.bg),
-            preview_title: TextStyle::new(theme.white, theme.bg).bold(),
-            preview_label: TextStyle::new(theme.light_gray, theme.bg),
-            preview_text: TextStyle::new(theme.white, theme.bg),
-            preview_dim: TextStyle::new(theme.light_gray, theme.bg),
-            preview_separator: TextStyle::new(theme.light_gray, theme.bg),
-            preview_deleted: TextStyle::new(theme.red, theme.bg),
-            preview_inserted: TextStyle::new(theme.green, theme.bg),
+            title: TextStyle::new(muted, surface).bold(),
+            text: TextStyle::new(theme.light_gray, surface),
+            selected: TextStyle::new(theme.white, theme.mid_gray),
+            selected_indicator: TextStyle::new(theme.blue, surface),
+            node: TextStyle::new(theme.light_gray, surface),
+            node_label: TextStyle::new(theme.white, surface),
+            redo_marker: TextStyle::new(theme.purple, surface),
+            edge: TextStyle::new(theme.mid_gray, surface),
+            timestamp: TextStyle::new(theme.light_gray, surface),
+            border: TextStyle::new(theme.mid_gray, surface),
+            preview_title: TextStyle::new(theme.white, surface).bold(),
+            preview_label: TextStyle::new(theme.light_gray, surface),
+            preview_text: TextStyle::new(theme.white, surface),
+            preview_dim: TextStyle::new(theme.light_gray, surface),
+            preview_separator: TextStyle::new(theme.light_gray, surface),
+            preview_deleted: TextStyle::new(theme.red, surface),
+            preview_inserted: TextStyle::new(theme.green, surface),
         }
     }
 }
@@ -1353,6 +1360,7 @@ impl UiStyle {
             ("undo_tree.redo_marker", &mut self.undo_tree.redo_marker),
             ("undo_tree.edge", &mut self.undo_tree.edge),
             ("undo_tree.timestamp", &mut self.undo_tree.timestamp),
+            ("undo_tree.border", &mut self.undo_tree.border),
             ("undo_tree.preview_title", &mut self.undo_tree.preview_title),
             ("undo_tree.preview_label", &mut self.undo_tree.preview_label),
             ("undo_tree.preview_text", &mut self.undo_tree.preview_text),

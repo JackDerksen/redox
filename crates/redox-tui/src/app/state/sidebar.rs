@@ -101,8 +101,10 @@ pub(crate) struct SidebarState {
     /// The delete confirmation on screen came from the tree.
     confirming_delete: bool,
     config: ExplorerConfig,
-    /// Status bar columns under a left sidebar, for the frame being drawn.
+    /// Status bar columns under a left panel, for the frame being drawn.
     status_lead: u16,
+    /// Status bar columns under a right panel, for the frame being drawn.
+    status_trail: u16,
     /// The part of a right sidebar still to draw over the editor this frame.
     overlay: Option<SidebarOverlay>,
 }
@@ -282,14 +284,26 @@ impl EditorState {
         self.sidebar.visible
     }
 
-    /// Sets how this frame lays the sidebar out against the editor area.
-    pub(crate) fn set_sidebar_layout(&mut self, status_lead: u16, overlay: Option<SidebarOverlay>) {
+    /// Sets how this frame lays the panels out against the editor area:
+    /// the status bar columns under a left and a right panel, and the part
+    /// of a right sidebar to draw over the editor.
+    pub(crate) fn set_sidebar_layout(
+        &mut self,
+        status_lead: u16,
+        status_trail: u16,
+        overlay: Option<SidebarOverlay>,
+    ) {
         self.sidebar.status_lead = status_lead;
+        self.sidebar.status_trail = status_trail;
         self.sidebar.overlay = overlay;
     }
 
     pub(crate) fn sidebar_status_lead(&self) -> u16 {
         self.sidebar.status_lead
+    }
+
+    pub(crate) fn panel_status_trail(&self) -> u16 {
+        self.sidebar.status_trail
     }
 
     /// The right sidebar's body, if it has not been drawn yet this frame.
@@ -417,6 +431,7 @@ impl EditorState {
         if !self.sidebar.visible {
             return;
         }
+        self.unfocus_undo_tree();
         self.close_completion();
         self.terminal.set_focused(false);
         if self.mode != EditorMode::Normal {

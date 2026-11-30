@@ -250,7 +250,7 @@ second click.
 | Symbol information | Scroll the documentation. |
 | Command and search | Click to position the input cursor. Wheel events are ignored. |
 | Which-key | Click a concrete key to use it; placeholders still require keyboard input. |
-| Undo tree | Scroll the history vertically or its preview in either direction; click a history row to select it, or click the file pane to return to editing. Drag its pane dividers to resize the history and preview. Scrolling does not change keyboard focus or restore a revision. Selecting another revision resets the preview's scroll position. |
+| Undo tree | Scroll the history vertically or its preview in either direction; click a history row to focus the panel and select it, or click the editor to return to editing. Drag the panel's edge to resize it, as with the sidebar. Scrolling does not change keyboard focus or restore a revision. Selecting another revision resets the preview's scroll position. |
 
 Left-click outside a popup to dismiss it. For stacked popups, this closes only
 the top one, and the click does not also activate the editor underneath. An
@@ -511,12 +511,15 @@ The sidebar is rooted at the directory Redox was launched from; `redox <dir>`
 empty buffer. `:sidebar` toggles it in either style. With `style = "sidebar"`,
 `<leader>e` opens and focuses it, focuses it when it is open, and closes it when
 it already has focus. Reopened while the editor shows the same file, the tree
-comes back on the entry and scroll it was left at. `Ctrl-w h` from the leftmost split moves into a left
-sidebar and `Ctrl-w l` moves back; for a right sidebar, `Ctrl-w l` from the
-rightmost split moves in and `Ctrl-w h` moves back.
-Neither the editor nor the sidebar dims while the other has focus; both dim
-behind popups and while the terminal has focus. The status line sits below the
-sidebar and runs the full width of the window.
+comes back on the entry and scroll it was left at. `Ctrl-h` from the leftmost
+split moves into a left sidebar and `Ctrl-l` moves back; for a right sidebar,
+`Ctrl-l` from the rightmost split moves in and `Ctrl-h` moves back. The undo
+tree docks on the other side and works the same way.
+The sidebar and the undo tree are docked panels: they sit beside the editor,
+outside its splits, on the same surface with the same edge. Neither the editor
+nor a panel dims while the other has focus; both dim behind popups and while
+the terminal has focus. The status line sits below the panels and runs the full
+width of the window.
 
 A left sidebar narrows the editor. Git signs and marks sit directly against
 its border, in place of the space that otherwise separates it from the line
@@ -660,7 +663,7 @@ min_height = 16
 | `lsp_marketplace` | `65 × 60`, `52 × 12` | Supports all four size fields. |
 | `perf` | `44 × 34`, `40 × 12` | Supports all four size fields. |
 | `command_line` | `65` wide, minimum `24` | Uses `width_percent` and `min_width`; `stacked_padding` defaults to `0`; its content is always one row high. |
-| `undo_tree` | `32` wide, minimum `32` | Accepts `width_percent` and `min_width`, but currently opens using built-in dimensions. See the resizing note below. |
+| `undo_tree` | `32%` wide, `32` to `56` columns | Accepts `width_percent` and `min_width`, but currently opens using built-in dimensions. See the resizing note below. |
 
 Because `finder`, `diagnostics`, and `code_actions` share one layout style,
 configure only one of those aliases when setting their common dimensions.
@@ -669,10 +672,11 @@ configure only one of those aliases when setting their common dimensions.
 `undo_tree`. `stacked_padding` has no effect outside `command_line`.
 
 The undo tree's opening width currently ignores configured size overrides.
-Resize it by dragging its dividers with `mouse = true`, or use `Ctrl+Left` /
-`Ctrl+Right` for width and `Ctrl+Down` / `Ctrl+Up` for height while the history
-pane has focus. Its resized width is kept when toggled off and on during the
-same editor session; it is not saved to the configuration file.
+Resize it by dragging its edge with `mouse = true`, or use `Ctrl+Left` /
+`Ctrl+Right` while it has focus to move the edge. Dragging the edge narrower
+than 12 columns closes it, as with the sidebar. Its resized width is kept when
+toggled off and on during the same editor session; it is not saved to the
+configuration file. The editor always keeps at least 20 columns beside it.
 
 ## Keybindings
 
@@ -969,10 +973,14 @@ it.
 - Undo tree: `undo_tree.title`, `undo_tree.text`, `undo_tree.selected`,
   `undo_tree.selected_indicator`, `undo_tree.node`, `undo_tree.node_label`,
   `undo_tree.redo_marker`, `undo_tree.edge`, `undo_tree.timestamp`,
-  `undo_tree.preview_title`, `undo_tree.preview_label`,
+  `undo_tree.border`, `undo_tree.preview_title`, `undo_tree.preview_label`,
   `undo_tree.preview_text`, `undo_tree.preview_dim`,
   `undo_tree.preview_separator`, `undo_tree.preview_deleted`,
-  `undo_tree.preview_inserted`
+  `undo_tree.preview_inserted`. The background of `undo_tree.text` is the
+  panel's surface, and `undo_tree.border` colours the line along its inner edge
+  and the rule above the preview; by default both match the sidebar's.
+  `undo_tree.edge` colours the history graph's lines. The file name in the
+  header uses `undo_tree.timestamp`.
 
 About logo roles also style the compact dashboard and CLI logos. The
 `dashboard.logo_*` roles control the large dashboard artwork. Finder roles are

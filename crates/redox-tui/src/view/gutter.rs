@@ -128,11 +128,7 @@ fn pane_shows_marker_column(state: &EditorState, pane_id: PaneId) -> bool {
             None => return false,
         }
     };
-    let git_diff = state
-        .undo_tree_surface_role(buffer_id)
-        .is_none()
-        .then(|| state.git_diff_for_buffer(buffer_id))
-        .flatten();
+    let git_diff = state.git_diff_for_buffer(buffer_id);
     state
         .session
         .buffer(buffer_id)

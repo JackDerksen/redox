@@ -43,6 +43,10 @@ impl EditorState {
             // `:q` closes the sidebar; Escape hands focus back to the editor.
             return self.leave_sidebar_surface(!suppress_quit_after_close);
         }
+        if self.undo_tree_is_active() {
+            // `:q` closes the undo tree; Escape hands focus back to the editor.
+            return self.leave_undo_tree_surface(!suppress_quit_after_close);
+        }
         let active_id = self.session.active_id();
         let is_explorer = self
             .explorer
@@ -52,13 +56,6 @@ impl EditorState {
             .about
             .as_ref()
             .is_some_and(|about| about.buffer_id == active_id);
-        let is_undo_tree = self
-            .undo_tree
-            .as_ref()
-            .is_some_and(|tree| tree.buffer_id == active_id || tree.diff_buffer_id == active_id);
-        if is_undo_tree && let Some(tree) = self.undo_tree.clone() {
-            return self.close_undo_tree_panel(tree);
-        }
 
         let return_to = self
             .explorer

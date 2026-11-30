@@ -950,14 +950,6 @@ impl EditorState {
         }
         let focused = self.active_pane;
         if self
-            .undo_tree
-            .as_ref()
-            .is_some_and(|tree| tree.source_buffer_id == id)
-            && let Some(tree) = self.undo_tree.clone()
-        {
-            self.close_undo_tree_panel(tree);
-        }
-        if self
             .dashboard
             .as_ref()
             .is_some_and(|dashboard| dashboard.buffer_id == id)

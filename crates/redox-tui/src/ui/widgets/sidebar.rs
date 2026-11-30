@@ -11,20 +11,18 @@ use minui::{Color, Window};
 use crate::app::state::sidebar::tree::ShapeLine;
 use crate::app::state::sidebar::{SIDEBAR_HEADER_ROWS, SidebarSelection};
 use crate::app::{EditorMode, EditorState};
-use crate::config::SidebarPosition;
 use crate::ui::UiStyle;
 use crate::ui::helpers::text_width;
 use crate::ui::icons::{DIAGNOSTIC_ERROR, DIAGNOSTIC_WARNING, file_icon, folder_icon};
 use crate::ui::text_style::TextStyle;
+use crate::ui::widgets::panel::{PanelStyle, draw_panel_frame, draw_panel_title};
 use crate::ui::widgets::popup::clip_text_to_cells;
 
-const EDGE_LEFT: &str = "▏";
-const EDGE_RIGHT: &str = "▕";
 const MODIFIED_MARKER: &str = "●";
 const ERROR_FALLBACK: &str = "!";
 const WARNING_FALLBACK: &str = "△";
 
-/// Draws the sidebar into `window`, edge included. Rows past the window's
+/// Draws the sidebar into `window`, its panel frame included. Rows past the window's
 /// height are skipped, so the caller can draw the tree in parts.
 pub(crate) fn draw_sidebar(
     state: &mut EditorState,
@@ -63,23 +61,18 @@ pub(crate) fn draw_sidebar(
         return Ok(());
     };
 
-    // The edge glyph sits against the editor side of its cell, so its cell
-    // already spaces it from the tree; a gap cell spaces it from the code.
-    let (content_x, edge_x, gap_x, edge) = match frame.position {
-        SidebarPosition::Left => (0, width - 2, width - 1, EDGE_RIGHT),
-        SidebarPosition::Right => (2, 1, 0, EDGE_LEFT),
+    let panel = PanelStyle {
+        surface: style.sidebar.text,
+        border: style.sidebar.border,
+        gap: TextStyle {
+            format: Default::default(),
+            ..style.editor_text
+        },
     };
-    let content_w = width - 2;
-    let blank = " ".repeat(content_w as usize);
-    let gap = TextStyle {
-        format: Default::default(),
-        ..style.editor_text
+    let Some(content) = draw_panel_frame(window, &panel, frame.position.into())? else {
+        return Ok(());
     };
-    for y in 0..height {
-        window.write_str_styled(y, content_x, &blank, style.sidebar.text.into())?;
-        window.write_str_styled(y, edge_x, edge, style.sidebar.border.into())?;
-        window.write_str_styled(y, gap_x, " ", gap.into())?;
-    }
+    let (content_x, content_w) = (content.x, content.width);
 
     // Header: the project, and a dot while edits wait for `:w`.
     let marker_w = if frame.modified {
@@ -94,10 +87,9 @@ pub(crate) fn draw_sidebar(
     {
         title = format!(" {}", name.to_string_lossy());
     }
-    let title = clip_text_to_cells(&title, room);
-    window.write_str_styled(0, content_x, &title, style.sidebar.title.into())?;
+    let title_w = draw_panel_title(window, content, 0, &title, room, style.sidebar.title)?;
     if frame.modified {
-        let x = content_x + text_width(&title) as u16 + 1;
+        let x = content_x + title_w as u16 + 1;
         window.write_str_styled(0, x, MODIFIED_MARKER, style.sidebar.title.into())?;
     }
 
