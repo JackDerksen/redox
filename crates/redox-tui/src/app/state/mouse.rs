@@ -50,7 +50,17 @@ pub(crate) struct ChromeMouse {
     pub(crate) sidebar_gap: bool,
     /// The undo tree panel, its frame included.
     pub(crate) undo_tree: Option<ChromeRect>,
-    pub(crate) tabline: Option<(ChromeRect, Vec<crate::ui::widgets::tabline::TabHit>)>,
+    pub(crate) tabline: Option<(ChromeRect, crate::ui::widgets::tabline::TablineHits)>,
+}
+
+/// What a pointer event in the tab bar landed on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TablineTarget {
+    /// A tab, and whether on its close button.
+    Tab(crate::ui::widgets::tabline::TabHit, bool),
+    ScrollBack,
+    ScrollForward,
+    Empty,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -387,9 +397,26 @@ impl EditorState {
             .filter(|(area, _)| area.contains(x, y))
             .map(|(area, hits)| {
                 let local = x - area.x;
-                hits.iter()
+                if hits
+                    .scroll_back
+                    .as_ref()
+                    .is_some_and(|r| r.contains(&local))
+                {
+                    return TablineTarget::ScrollBack;
+                }
+                if hits
+                    .scroll_forward
+                    .as_ref()
+                    .is_some_and(|r| r.contains(&local))
+                {
+                    return TablineTarget::ScrollForward;
+                }
+                hits.tabs
+                    .iter()
                     .find(|hit| local >= hit.x && local < hit.x + hit.width)
-                    .map(|hit| (*hit, local == hit.close_x))
+                    .map_or(TablineTarget::Empty, |hit| {
+                        TablineTarget::Tab(*hit, local == hit.close_x)
+                    })
             });
         if let Some(area) = undo_tree {
             self.handle_undo_tree_mouse(event, area, x, y);
@@ -419,7 +446,19 @@ impl EditorState {
                             self.click_sidebar_row(index);
                         }
                     }
-                } else if let Some(Some((hit, on_close))) = tabline {
+                } else if let Some(TablineTarget::ScrollBack | TablineTarget::ScrollForward) =
+                    tabline
+                {
+                    // Each click on a `‹` or `›` marker shows one more tab that way.
+                    if button == MouseButton::Left {
+                        let step = if tabline == Some(TablineTarget::ScrollBack) {
+                            -1
+                        } else {
+                            1
+                        };
+                        self.scroll_tabs_from_bar(step);
+                    }
+                } else if let Some(TablineTarget::Tab(hit, on_close)) = tabline {
                     if self.mode != EditorMode::Normal {
                         let (width, height) = self.viewport_size();
                         self.apply_input(InputAction::SetMode(EditorMode::Normal), width, height);
@@ -504,7 +543,7 @@ impl EditorState {
             .chrome
             .tabline
             .as_ref()
-            .and_then(|(_, hits)| hits.first())
+            .and_then(|(_, hits)| hits.tabs.first())
             .map(|hit| hit.id)
         else {
             return;
@@ -524,7 +563,7 @@ impl EditorState {
             return;
         };
         let local = x.saturating_sub(area.x);
-        let others: Vec<_> = hits.iter().filter(|hit| hit.id != id).collect();
+        let others: Vec<_> = hits.tabs.iter().filter(|hit| hit.id != id).collect();
         let passed = others
             .iter()
             .filter(|hit| hit.x + hit.width / 2 < local)
