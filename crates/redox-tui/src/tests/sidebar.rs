@@ -8,11 +8,11 @@ use minui::prelude::input::Event;
 use redox_core::EditorSession;
 
 use super::TestWindow;
-use crate::app::{EditorState, FramePerfSample};
+use super::support::{active_file_name, draw, keys, lock};
+use crate::app::EditorState;
 use crate::config::{ExplorerConfig, ExplorerLayout, SidebarPosition, TablineConfig};
 use crate::event_loop::handle_editor_event;
 use crate::ui::UiStyle;
-use crate::view::draw_buffer_view;
 
 fn project() -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
@@ -45,18 +45,6 @@ fn sidebar_state(root: &Path, file: &str, position: SidebarPosition) -> EditorSt
     state
 }
 
-fn draw(state: &mut EditorState, width: u16, height: u16) -> TestWindow {
-    let mut window = TestWindow::new(width, height);
-    draw_buffer_view(
-        state,
-        &UiStyle::default(),
-        &mut window,
-        &mut FramePerfSample::default(),
-    )
-    .unwrap();
-    window
-}
-
 /// Text of `row` from cell `from` to `to`, by character rather than byte.
 fn cells(window: &TestWindow, row: u16, from: usize, to: usize) -> String {
     window
@@ -65,31 +53,6 @@ fn cells(window: &TestWindow, row: u16, from: usize, to: usize) -> String {
         .skip(from)
         .take(to.saturating_sub(from))
         .collect()
-}
-
-/// Types `text`; `\n` is Enter and `\x1b` is Escape.
-fn keys(state: &mut EditorState, text: &str) {
-    let mut clipboard = None;
-    for character in text.chars() {
-        let event = match character {
-            '\n' => Event::Enter,
-            '\x1b' => Event::Escape,
-            character => Event::Character(character),
-        };
-        handle_editor_event(state, &mut clipboard, event);
-    }
-}
-
-fn active_file_name(state: &EditorState) -> String {
-    state
-        .session
-        .active_meta()
-        .path
-        .as_deref()
-        .and_then(Path::file_name)
-        .unwrap()
-        .to_string_lossy()
-        .into_owned()
 }
 
 fn names(state: &mut EditorState) -> Vec<String> {
@@ -116,12 +79,6 @@ fn select(state: &mut EditorState, name: &str) {
     );
 }
 
-fn lock() -> std::sync::MutexGuard<'static, ()> {
-    crate::app::state::global_test_state_lock()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
 #[test]
 fn sidebar_sits_above_a_full_width_status_line() {
     let _lock = lock();
@@ -133,9 +90,6 @@ fn sidebar_sits_above_a_full_width_status_line() {
     assert!(state.sidebar_is_focused());
 
     let window = draw(&mut state, 80, 12);
-    for row in 0..12 {
-        println!("{}", window.row_text(row));
-    }
     // The tab bar starts after the sidebar, whose edge stops above the status line.
     assert!(cells(&window, 0, 24, 80).contains("README.md"));
     let surface = Some(UiStyle::default().sidebar.text.bg);
@@ -499,9 +453,6 @@ fn right_sidebar_draws_over_the_code() {
     let mut state = sidebar_state(directory.path(), "README.md", SidebarPosition::Right);
     keys(&mut state, " e");
     let window = draw(&mut state, 80, 12);
-    for row in 0..12 {
-        println!("{}", window.row_text(row));
-    }
     // The editor keeps the full width; the sidebar covers its right side.
     assert!(cells(&window, 1, 0, 56).contains("# Project"));
     for row in 0..11 {

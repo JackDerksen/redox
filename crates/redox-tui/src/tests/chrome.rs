@@ -8,6 +8,7 @@ use minui::prelude::input::Event;
 use redox_core::EditorSession;
 
 use super::TestWindow;
+use super::support::{active_file_name, draw, keys, lock};
 use crate::app::{EditorState, FramePerfSample};
 use crate::config::TablineConfig;
 use crate::event_loop::handle_editor_event;
@@ -34,45 +35,9 @@ fn tabbed_state(root: &Path, file: &str) -> EditorState {
     state
 }
 
-fn draw(state: &mut EditorState, width: u16, height: u16) -> TestWindow {
-    let mut window = TestWindow::new(width, height);
-    draw_buffer_view(
-        state,
-        &UiStyle::default(),
-        &mut window,
-        &mut FramePerfSample::default(),
-    )
-    .unwrap();
-    window
-}
-
-fn keys(state: &mut EditorState, text: &str) {
-    let mut clipboard = None;
-    for character in text.chars() {
-        let event = match character {
-            '\n' => Event::Enter,
-            '\x1b' => Event::Escape,
-            character => Event::Character(character),
-        };
-        handle_editor_event(state, &mut clipboard, event);
-    }
-}
-
 fn open(state: &mut EditorState, root: &Path, file: &str) {
     let path = fs::canonicalize(root).unwrap().join(file);
     keys(state, &format!(":e {}\n", path.display()));
-}
-
-fn active_file_name(state: &EditorState) -> String {
-    state
-        .session
-        .active_meta()
-        .path
-        .as_deref()
-        .and_then(Path::file_name)
-        .unwrap()
-        .to_string_lossy()
-        .into_owned()
 }
 
 #[test]
@@ -182,12 +147,6 @@ fn find_cell(window: &TestWindow, row: u16, text: &str) -> usize {
         .find(text)
         .unwrap_or_else(|| panic!("{text} not in {line}"));
     line[..byte].chars().count()
-}
-
-fn lock() -> std::sync::MutexGuard<'static, ()> {
-    crate::app::state::global_test_state_lock()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 #[test]

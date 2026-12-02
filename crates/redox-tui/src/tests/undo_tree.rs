@@ -8,18 +8,12 @@ use minui::{KeyKind, KeyModifiers, KeyWithModifiers, MouseButton};
 use redox_core::EditorSession;
 
 use super::TestWindow;
-use crate::app::{EditorState, FramePerfSample};
+use super::support::{draw, keys, lock};
+use crate::app::EditorState;
 use crate::config::{ExplorerConfig, ExplorerLayout, SidebarPosition, TablineConfig};
 use crate::event_loop::handle_editor_event;
 use crate::input::InputAction;
 use crate::ui::UiStyle;
-use crate::view::draw_buffer_view;
-
-fn lock() -> std::sync::MutexGuard<'static, ()> {
-    crate::app::state::global_test_state_lock()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
 
 fn project() -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
@@ -49,31 +43,6 @@ fn panel_state(directory: &Path, position: SidebarPosition) -> EditorState {
     state.set_sidebar_root_for_test(root);
     state.resize_sidebar(20);
     state
-}
-
-fn draw(state: &mut EditorState, width: u16, height: u16) -> TestWindow {
-    let mut window = TestWindow::new(width, height);
-    draw_buffer_view(
-        state,
-        &UiStyle::default(),
-        &mut window,
-        &mut FramePerfSample::default(),
-    )
-    .unwrap();
-    window
-}
-
-/// Types `text`; `\n` is Enter and `\x1b` is Escape.
-fn keys(state: &mut EditorState, text: &str) {
-    let mut clipboard = None;
-    for character in text.chars() {
-        let event = match character {
-            '\n' => Event::Enter,
-            '\x1b' => Event::Escape,
-            character => Event::Character(character),
-        };
-        handle_editor_event(state, &mut clipboard, event);
-    }
 }
 
 /// Ctrl with `direction`, which moves focus between splits and panels.
