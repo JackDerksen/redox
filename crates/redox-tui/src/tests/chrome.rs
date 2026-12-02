@@ -10,7 +10,7 @@ use redox_core::EditorSession;
 use super::TestWindow;
 use super::support::{active_file_name, draw, keys, lock};
 use crate::app::{EditorState, FramePerfSample};
-use crate::config::TablineConfig;
+use crate::config::{ExplorerConfig, ExplorerLayout, SidebarPosition, TablineConfig};
 use crate::event_loop::handle_editor_event;
 use crate::ui::UiStyle;
 use crate::view::draw_buffer_view;
@@ -415,4 +415,119 @@ fn pinned_tabs_persist_in_the_project() {
     let saved: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&state_file).unwrap()).unwrap();
     assert_eq!(saved["pinned"], serde_json::json!([]));
+}
+
+#[test]
+fn tab_bar_keeps_a_gap_before_the_first_tab() {
+    let _lock = lock();
+    let directory = project();
+    let mut state = tabbed_state(directory.path(), "README.md");
+    // On its own, the bar leaves one blank cell before the active tab's `▎`.
+    let window = draw(&mut state, 80, 12);
+    assert_eq!(window.cells[0][0], ' ');
+    assert_eq!(window.cells[0][1], '▎', "{}", window.row_text(0));
+
+    // Beside a left sidebar, the sidebar's gap cell is that blank cell.
+    state.configure_explorer(ExplorerConfig {
+        style: ExplorerLayout::Sidebar,
+        sidebar_width: 20,
+        sidebar_position: SidebarPosition::Left,
+        ..ExplorerConfig::default()
+    });
+    state.set_sidebar_root_for_test(fs::canonicalize(directory.path()).unwrap());
+    state.resize_sidebar(20);
+    keys(&mut state, " e\x1b");
+    assert!(state.sidebar_is_visible());
+    let window = draw(&mut state, 80, 12);
+    let width = usize::from(state.sidebar_width(80));
+    assert_eq!(window.cells[0][width - 1], ' ');
+    assert_eq!(window.cells[0][width], '▎', "{}", window.row_text(0));
+}
+
+#[test]
+fn clicking_the_overflow_markers_scrolls_one_tab() {
+    let _lock = lock();
+    let directory = project();
+    let root = fs::canonicalize(directory.path()).unwrap();
+    let mut state = tabbed_state(directory.path(), "README.md");
+    state.configure_mouse(true, false, false, 3, 3);
+    for index in 0..6 {
+        let name = format!("long_file_name_{index}.txt");
+        fs::write(root.join(&name), "").unwrap();
+        open(&mut state, directory.path(), &name);
+    }
+    let click = |state: &mut EditorState, x: u16| {
+        handle_editor_event(
+            state,
+            &mut None,
+            Event::MouseClick {
+                x,
+                y: 0,
+                button: MouseButton::Left,
+            },
+        );
+    };
+    let shown = |window: &TestWindow| -> Vec<usize> {
+        let bar = window.row_text(0);
+        (0..6)
+            .filter(|index| bar.contains(&format!("long_file_name_{index}")))
+            .collect()
+    };
+
+    // Following the last tab, only `‹` shows, after the bar's leading gap.
+    let window = draw(&mut state, 40, 12);
+    let last = shown(&window);
+    assert_eq!(last.last(), Some(&5), "{}", window.row_text(0));
+    let back = find_cell(&window, 0, "‹") as u16;
+    assert_eq!(back, 1);
+    assert!(!window.row_text(0).contains('›'));
+
+    // Each click on `‹` shows one tab further back, without switching tabs.
+    click(&mut state, back);
+    let window = draw(&mut state, 40, 12);
+    let first = last[0] - 1;
+    assert_eq!(shown(&window)[0], first, "{}", window.row_text(0));
+    click(&mut state, back);
+    let window = draw(&mut state, 40, 12);
+    assert_eq!(shown(&window)[0], first - 1, "{}", window.row_text(0));
+    assert_eq!(active_file_name(&state), "long_file_name_5.txt");
+
+    // `›` steps forward again, one tab at a time.
+    let forward = find_cell(&window, 0, "›") as u16;
+    assert_eq!(forward, 39);
+    click(&mut state, forward);
+    let window = draw(&mut state, 40, 12);
+    assert_eq!(shown(&window)[0], first, "{}", window.row_text(0));
+}
+
+#[test]
+fn tab_close_command_closes_the_current_or_numbered_tab() {
+    let _lock = lock();
+    let directory = project();
+    let mut state = tabbed_state(directory.path(), "README.md");
+    for file in ["src/main.rs", "src/app/mod.rs"] {
+        open(&mut state, directory.path(), file);
+    }
+    keys(&mut state, ":tab close\n");
+    assert_eq!(labels(&state), ["README.md", "main.rs"]);
+
+    keys(&mut state, ":tab close 1\n");
+    assert_eq!(labels(&state), ["main.rs"]);
+    keys(&mut state, ":tab close 4\n");
+    assert_eq!(labels(&state), ["main.rs"]);
+
+    // Like `:bd`, it keeps unsaved changes and asks before closing a pin;
+    // `:tab close!` does neither.
+    open(&mut state, directory.path(), "README.md");
+    state.apply_input(crate::input::InputAction::Paste("edit\n".into()), 80, 12);
+    keys(&mut state, ":tab close\n");
+    assert_eq!(labels(&state), ["main.rs", "README.md"]);
+    keys(&mut state, ":tab close!\n");
+    assert_eq!(labels(&state), ["main.rs"]);
+    keys(&mut state, ":tab pin\n:tab close\n");
+    assert!(state.tab_prompt_is_pending());
+    keys(&mut state, "n");
+    assert_eq!(labels(&state), ["main.rs"]);
+    keys(&mut state, ":tab close! 1\n");
+    assert!(state.tab_entries().is_empty(), "{:?}", labels(&state));
 }

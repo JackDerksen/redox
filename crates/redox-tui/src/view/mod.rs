@@ -197,7 +197,10 @@ pub(crate) fn draw_buffer_view(
             width: tab_width,
             height: tabline_height,
         };
-        let hits = draw_tabline(&tabs, &tab_style, &mut bar, state.tab_scroll())?;
+        // A left panel's gap spaces the first tab from it; otherwise the bar
+        // keeps one blank cell of its own.
+        let lead = u16::from(tab_x == 0);
+        let hits = draw_tabline(&tabs, &tab_style, &mut bar, lead, state.tab_scroll())?;
         chrome.tabline = Some((
             ChromeRect {
                 x: origin + tab_x,

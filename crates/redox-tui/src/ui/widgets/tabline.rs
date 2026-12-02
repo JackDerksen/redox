@@ -1,5 +1,7 @@
 //! Draws the buffer tab bar above the editor.
 
+use std::ops::Range;
+
 use minui::{Color, Window};
 use redox_core::BufferId;
 
@@ -31,6 +33,15 @@ pub(crate) struct TabHit {
     pub(crate) close_x: u16,
 }
 
+/// What the tab bar drew, for the mouse: its tabs and, while tabs are hidden
+/// on a side, the columns of that side's scroll marker.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct TablineHits {
+    pub(crate) tabs: Vec<TabHit>,
+    pub(crate) scroll_back: Option<Range<u16>>,
+    pub(crate) scroll_forward: Option<Range<u16>>,
+}
+
 struct TabPart {
     text: String,
     colors: TextStyle,
@@ -44,23 +55,27 @@ struct TabLayout {
 }
 
 /// Draws `tabs` across the first row of `window` and returns their click
-/// targets. `scroll` is the first tab to show when the bar was scrolled by hand;
-/// otherwise the bar follows the active tab.
+/// targets. `lead` blank cells come before the first tab, for when no panel's
+/// gap already spaces it from the edge. `scroll` is the first tab to show when
+/// the bar was scrolled by hand; otherwise the bar follows the active tab.
 pub(crate) fn draw_tabline(
     tabs: &[TabEntry],
     style: &UiStyle,
     window: &mut dyn Window,
+    lead: u16,
     scroll: Option<usize>,
-) -> minui::Result<Vec<TabHit>> {
-    let (width, height) = window.get_size();
-    if width == 0 || height == 0 {
-        return Ok(Vec::new());
+) -> minui::Result<TablineHits> {
+    let (full_width, height) = window.get_size();
+    if full_width == 0 || height == 0 {
+        return Ok(TablineHits::default());
     }
     let fill = style.tabline.fill;
-    window.write_str_styled(0, 0, &" ".repeat(width as usize), fill.into())?;
+    window.write_str_styled(0, 0, &" ".repeat(full_width as usize), fill.into())?;
     if tabs.is_empty() {
-        return Ok(Vec::new());
+        return Ok(TablineHits::default());
     }
+    let lead = lead.min(full_width - 1);
+    let width = full_width - lead;
 
     let layouts: Vec<TabLayout> = tabs
         .iter()
@@ -73,16 +88,18 @@ pub(crate) fn draw_tabline(
         None => visible_range(&layouts, active, width),
     };
 
-    let mut hits = Vec::new();
-    let mut x = 0u16;
+    let mut hits = TablineHits::default();
+    let mut x = lead;
     if first > 0 {
         window.write_str_styled(0, x, OVERFLOW_LEFT, fill.into())?;
-        x += text_width(OVERFLOW_LEFT) as u16;
+        let end = x + text_width(OVERFLOW_LEFT) as u16;
+        hits.scroll_back = Some(x..end);
+        x = end;
     }
     for layout in &layouts[first..last] {
         let start = x;
         for part in &layout.parts {
-            let room = width.saturating_sub(x) as usize;
+            let room = full_width.saturating_sub(x) as usize;
             if room == 0 {
                 break;
             }
@@ -90,7 +107,7 @@ pub(crate) fn draw_tabline(
             window.write_str_styled(0, x, &text, part.colors.into())?;
             x = x.saturating_add(text_width(&text) as u16);
         }
-        hits.push(TabHit {
+        hits.tabs.push(TabHit {
             id: tabs[layout.entry_index].id,
             x: start,
             width: x - start,
@@ -98,8 +115,9 @@ pub(crate) fn draw_tabline(
         });
     }
     if last < layouts.len() {
-        let marker_x = width.saturating_sub(text_width(OVERFLOW_RIGHT) as u16);
+        let marker_x = full_width.saturating_sub(text_width(OVERFLOW_RIGHT) as u16);
         window.write_str_styled(0, marker_x, OVERFLOW_RIGHT, fill.into())?;
+        hits.scroll_forward = Some(marker_x..full_width);
     }
     Ok(hits)
 }

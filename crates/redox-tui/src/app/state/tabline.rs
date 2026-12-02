@@ -45,6 +45,8 @@ enum TabPrompt {
     Unpin,
 }
 
+const TAB_USAGE: &str = "usage: tab <number>, tab pin, or tab close [number]";
+
 impl EditorState {
     /// Open file buffers: pinned tabs first, then the rest, each in opening
     /// order unless moved. The empty startup buffer behind the dashboard is left out.
@@ -141,11 +143,19 @@ impl EditorState {
         self.tabs.pinned.contains(&id)
     }
 
-    /// `:tab N`: switches to the Nth tab, counting from 1.
+    /// `:tab N`: switches to the Nth tab, counting from 1. `:tab close N`
+    /// closes it instead.
     pub(super) fn command_tab(&mut self, argument: &str) {
+        let argument = argument.trim();
+        if let Some(number) = argument.strip_prefix("close!") {
+            return self.command_close_tab(number, true);
+        }
+        if let Some(number) = argument.strip_prefix("close") {
+            return self.command_close_tab(number, false);
+        }
         let tabs = self.tab_entries();
-        let Ok(number) = argument.trim().parse::<usize>() else {
-            self.set_status("usage: tab <number> or tab pin");
+        let Ok(number) = argument.parse::<usize>() else {
+            self.set_status(TAB_USAGE);
             return;
         };
         match number.checked_sub(1).and_then(|index| tabs.get(index)) {
@@ -157,6 +167,32 @@ impl EditorState {
             None if tabs.is_empty() => self.set_status("no tabs are open"),
             None => self.set_status(format!("no tab {number}; {} open", tabs.len())),
         }
+    }
+
+    /// `:tab close [N]`: closes the current tab, or the Nth, as `:bd` would; a
+    /// pinned tab asks first unless `force`, which also drops unsaved changes.
+    pub(super) fn command_close_tab(&mut self, number: &str, force: bool) {
+        let tabs = self.tab_entries();
+        let number = number.trim();
+        let tab = if number.is_empty() {
+            tabs.iter().find(|tab| tab.active)
+        } else {
+            let Ok(number) = number.parse::<usize>() else {
+                self.set_status(TAB_USAGE);
+                return;
+            };
+            let tab = number.checked_sub(1).and_then(|index| tabs.get(index));
+            if tab.is_none() && !tabs.is_empty() {
+                self.set_status(format!("no tab {number}; {} open", tabs.len()));
+                return;
+            }
+            tab
+        };
+        let Some(tab) = tab else {
+            self.set_status("no tab to close");
+            return;
+        };
+        self.command_delete_buffer(&format!("#{}", tab.id.get()), force);
     }
 
     /// Asks for `y` before closing a pinned tab, as before deleting files.

@@ -598,13 +598,14 @@ italic (unless `text_formatting = false`); only its `●` takes the
 not fit, the bar follows the active tab and shows `‹` or `›`.
 
 Tabs follow the order the files were opened in until you move them. `:tab N`
-switches to the Nth tab, counting from 1. `:tab pin` pins the current tab, or
+switches to the Nth tab, counting from 1. `:tab close` closes the current tab,
+and `:tab close N` the Nth, as `:bd` would. `:tab pin` pins the current tab, or
 unpins it: pinned tabs stay at the start of the bar, with a pin in place of `×`
 (`▪` without icons). With icons, the pin carries its own dot for unsaved
 changes. Clicking the pin asks to unpin the tab, which brings back its `×`.
-Closing a pinned tab with `:bd` or a middle click also asks first. Press `y` to
-go ahead, or any other key to leave the tab as it is. `:bd!` closes it without
-asking.
+Closing a pinned tab with `:bd`, `:tab close`, or a middle click also asks
+first. Press `y` to go ahead, or any other key to leave the tab as it is. `:bd!`
+and `:tab close!` close it without asking.
 
 Pinned tabs are saved with the [project state](#project-state). The next launch
 in that project reopens them, pinned, behind the file you opened. Nothing is
@@ -631,8 +632,8 @@ desc = "Previous tab"
 With `mouse = true`, click a tab to switch to it, and click its `×` or
 middle-click it to close it. Drag a tab to move it; pinned tabs move among
 pinned tabs, and the rest after them. Scroll over the bar, vertically or
-horizontally, to bring other tabs into view without switching; switching tabs
-brings the active tab back. Closing a tab with unsaved changes is refused, as
+horizontally, or click `‹` or `›`, to bring other tabs into view one at a time
+without switching; switching tabs brings the active tab back. Closing a tab with unsaved changes is refused, as
 with `:bd`. Zen mode hides both the tab bar and the sidebar.
 
 ## Popup sizes

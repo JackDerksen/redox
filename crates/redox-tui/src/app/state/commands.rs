@@ -215,6 +215,16 @@ const COMMANDS: &[CommandDefinition] = &[
         run: |state, _| state.command_toggle_tab_pin(),
     },
     CommandDefinition {
+        names: &["tab close"],
+        editor_context: |_, _| false,
+        run: |state, _| state.command_close_tab("", false),
+    },
+    CommandDefinition {
+        names: &["tab close!"],
+        editor_context: |_, _| false,
+        run: |state, _| state.command_close_tab("", true),
+    },
+    CommandDefinition {
         names: &["sidebar"],
         editor_context: |_, _| true,
         run: |state, argument| {
