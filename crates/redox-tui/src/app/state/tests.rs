@@ -785,6 +785,46 @@ fn pinned_files_save_as_json_array_atomically() {
 }
 
 #[test]
+fn projects_keep_their_own_pinboard_seeded_from_the_global_one() {
+    with_isolated_launch_env("pinned_files_per_project", |root| {
+        let project_root = fs::canonicalize(&root).unwrap().join("project");
+        fs::create_dir_all(project_root.join(".git")).unwrap();
+        let inside = project_root.join("inside.txt");
+        let outside = fs::canonicalize(&root).unwrap().join("outside.txt");
+        for path in [&inside, &outside] {
+            fs::write(path, "alpha\n").unwrap();
+        }
+        let global = root.join("state").join("redox").join("pinned-files.json");
+        fs::create_dir_all(global.parent().unwrap()).unwrap();
+        let global_pins = serde_json::json!([outside, inside, null, null, null]).to_string();
+        fs::write(&global, &global_pins).unwrap();
+
+        // The project starts from the global pins inside it.
+        let session = EditorSession::open_initial_file(&inside).unwrap();
+        let mut state = EditorState::new(session);
+        let project = crate::project::Project::locate(&project_root);
+        state.attach_project(project.clone());
+        assert_eq!(
+            state.pin_slots_for_test(),
+            vec![None, Some(inside.clone()), None, None, None]
+        );
+
+        // Changes go to the project; the global pinboard stays as it was.
+        state.apply_input(InputAction::QuickPinCurrentFile, 80, 24);
+        state.apply_input(InputAction::AssignPinSlot { slot: 3 }, 80, 24);
+        assert_eq!(fs::read_to_string(&global).unwrap(), global_pins);
+        let saved = fs::read_to_string(project_root.join(".redox/pinboard.json")).unwrap();
+        let slots: Vec<Option<PathBuf>> = serde_json::from_str(&saved).unwrap();
+        assert_eq!(slots, vec![None, None, None, Some(inside.clone()), None]);
+
+        let session = EditorSession::open_initial_file(&inside).unwrap();
+        let mut reloaded = EditorState::new(session);
+        reloaded.attach_project(project);
+        assert_eq!(reloaded.pin_slots_for_test(), slots);
+    });
+}
+
+#[test]
 fn pinned_files_load_legacy_format_without_trimming_paths() {
     with_isolated_launch_env("pinned_files_legacy_trailing_space", |root| {
         let file_path = root.join("trail   ");
@@ -3051,6 +3091,38 @@ fn separate_insert_sessions_at_same_cursor_remain_separate_undo_steps() {
     assert_eq!(state.session.active_buffer().to_string(), "hello");
 }
 
+/// Runs `action` as a key in the focused undo tree, with its buffer active.
+fn undo_tree_input(state: &mut EditorState, action: InputAction) {
+    let entered = state.enter_undo_tree_buffer();
+    state.apply_input(action, 80, 24);
+    state.leave_undo_tree_buffer(entered);
+}
+
+fn undo_tree_motion(state: &mut EditorState, motion: Motion, count: usize) {
+    undo_tree_input(state, InputAction::Motion { motion, count });
+}
+
+fn undo_tree_selected(state: &EditorState) -> redox_core::UndoNodeId {
+    state
+        .undo_tree
+        .as_ref()
+        .expect("missing undo tree")
+        .selected_node
+}
+
+fn undo_tree_text(state: &EditorState) -> String {
+    let id = state
+        .undo_tree
+        .as_ref()
+        .expect("missing undo tree")
+        .buffer_id;
+    state
+        .session
+        .buffer(id)
+        .expect("missing undo tree buffer")
+        .to_string()
+}
+
 #[test]
 fn undo_tree_rows_are_newest_first_and_selectable_past_first_change() {
     let (mut state, _path) = scratch_state("");
@@ -3061,6 +3133,10 @@ fn undo_tree_rows_are_newest_first_and_selectable_past_first_change() {
     let source_id = state.session.active_id();
 
     run_command(&mut state, "undo-tree");
+    // The panel opens beside the editor, not as a split, and takes focus.
+    assert_eq!(state.panes().len(), 1);
+    assert!(state.undo_tree_is_focused());
+    assert_eq!(state.session.active_id(), source_id);
 
     let tree = state.undo_tree.as_ref().expect("missing undo tree");
     let tree_buffer_id = tree.buffer_id;
@@ -3072,14 +3148,9 @@ fn undo_tree_rows_are_newest_first_and_selectable_past_first_change() {
             .collect::<Vec<_>>(),
         vec![3, 2, 1, 0]
     );
-    let tree_text = state
-        .session
-        .buffer(tree_buffer_id)
-        .expect("missing undo tree buffer")
-        .to_string();
+    let tree_text = undo_tree_text(&state);
     let lines = tree_text.lines().collect::<Vec<_>>();
     assert!(lines[0].contains("●  3"));
-    assert!(lines[0].contains("●"));
     assert!(lines[1].contains("2"));
     assert!(lines[2].contains("1"));
     assert!(lines[3].contains("original"));
@@ -3091,46 +3162,19 @@ fn undo_tree_rows_are_newest_first_and_selectable_past_first_change() {
     assert!(diff_text.starts_with("Change 3\nBefore · line 1\n"));
     assert!(diff_text.contains("After · line 1\n"));
 
-    state.apply_input(
-        InputAction::Motion {
-            motion: Motion::Down,
-            count: 2,
-        },
-        80,
-        24,
-    );
-    assert_eq!(
-        state
-            .undo_tree
-            .as_ref()
-            .expect("missing undo tree")
-            .selected_node,
-        1
-    );
-    let tree = state.undo_tree.as_ref().expect("missing undo tree");
-    let tree_text = state
-        .session
-        .buffer(tree_buffer_id)
-        .expect("missing undo tree buffer")
-        .to_string();
+    undo_tree_motion(&mut state, Motion::Down, 2);
+    assert_eq!(undo_tree_selected(&state), 1);
+    let tree_text = undo_tree_text(&state);
     assert!(tree_text.contains("●  3"));
     assert!(!tree_text.contains("●  1"));
-    let tree_pane = state
-        .panes()
-        .iter()
-        .find(|pane| pane.id == tree.pane_id)
-        .expect("missing undo tree pane");
-    assert_eq!(tree_pane.view.cursor.cursor.line, 2);
-    state.apply_input(InputAction::SurfaceOpenSelected, 80, 24);
+    assert_eq!(state.views[&tree_buffer_id].cursor.cursor.line, 2);
+    undo_tree_input(&mut state, InputAction::SurfaceOpenSelected);
 
     assert_eq!(state.session.buffer(source_id).unwrap().to_string(), "a");
-    assert_eq!(state.session.active_id(), tree_buffer_id);
-    let tree_text = state
-        .session
-        .buffer(tree_buffer_id)
-        .expect("missing undo tree buffer")
-        .to_string();
-    assert!(tree_text.contains("●  1"));
+    // Restoring keeps the tree focused, with the editor's buffer shown.
+    assert_eq!(state.session.active_id(), source_id);
+    assert!(state.undo_tree_is_focused());
+    assert!(undo_tree_text(&state).contains("●  1"));
     assert_eq!(
         state
             .undo_tree
@@ -3150,31 +3194,23 @@ fn undo_tree_surface_ignores_editor_mutations() {
 
     state.apply_input(InputAction::Paste("a".to_string()), 80, 24);
     state.apply_input(InputAction::Paste("b".to_string()), 80, 24);
+    let source_id = state.session.active_id();
     run_command(&mut state, "undo-tree");
 
-    let tree_buffer_id = state
-        .undo_tree
-        .as_ref()
-        .expect("missing undo tree")
-        .buffer_id;
-    let before = state
-        .session
-        .buffer(tree_buffer_id)
-        .expect("missing undo tree buffer")
-        .to_string();
+    let before = undo_tree_text(&state);
+    let source_before = state.session.buffer(source_id).unwrap().to_string();
 
-    state.apply_input(InputAction::EnterInsert(InsertKind::Insert), 80, 24);
+    undo_tree_input(&mut state, InputAction::EnterInsert(InsertKind::Insert));
     assert_eq!(state.mode, EditorMode::Normal);
-    state.apply_input(InputAction::InsertChar('x'), 80, 24);
-    state.apply_input(InputAction::Paste("boom".to_string()), 80, 24);
-    state.apply_input(InputAction::Undo, 80, 24);
+    undo_tree_input(&mut state, InputAction::InsertChar('x'));
+    undo_tree_input(&mut state, InputAction::Paste("boom".to_string()));
+    undo_tree_input(&mut state, InputAction::Undo);
 
-    let after = state
-        .session
-        .buffer(tree_buffer_id)
-        .expect("missing undo tree buffer")
-        .to_string();
-    assert_eq!(after, before);
+    assert_eq!(undo_tree_text(&state), before);
+    assert_eq!(
+        state.session.buffer(source_id).unwrap().to_string(),
+        source_before
+    );
     assert_eq!(state.mode, EditorMode::Normal);
 }
 
@@ -3188,24 +3224,14 @@ fn undo_tree_restore_then_edit_creates_branch_without_losing_future_nodes() {
     let source_id = state.session.active_id();
 
     run_command(&mut state, "undo-tree");
-    state.apply_input(
-        InputAction::Motion {
-            motion: Motion::Down,
-            count: 2,
-        },
-        80,
-        24,
-    );
-    state.apply_input(InputAction::SurfaceOpenSelected, 80, 24);
+    undo_tree_motion(&mut state, Motion::Down, 2);
+    undo_tree_input(&mut state, InputAction::SurfaceOpenSelected);
     assert_eq!(state.session.buffer(source_id).unwrap().to_string(), "a");
 
-    let source_pane_id = state
-        .panes
-        .iter()
-        .find(|pane| pane.buffer_id == source_id)
-        .expect("missing source pane")
-        .id;
-    let _ = state.activate_pane(source_pane_id);
+    // Escape hands focus back to the editor and leaves the panel open.
+    crate::event_loop::handle_editor_event(&mut state, &mut None, minui::Event::Escape);
+    assert!(!state.undo_tree_is_focused());
+    assert!(state.undo_tree_is_visible());
     state.apply_input(InputAction::Paste("d".to_string()), 80, 24);
 
     let entries = state
@@ -3236,81 +3262,15 @@ fn undo_tree_navigation_moves_back_up_across_connector_rows() {
 
     run_command(&mut state, "undo-tree");
 
-    assert_eq!(
-        state
-            .undo_tree
-            .as_ref()
-            .expect("missing undo tree")
-            .selected_node,
-        4
-    );
-    state.apply_input(
-        InputAction::Motion {
-            motion: Motion::Down,
-            count: 2,
-        },
-        80,
-        24,
-    );
-    assert_eq!(
-        state
-            .undo_tree
-            .as_ref()
-            .expect("missing undo tree")
-            .selected_node,
-        2
-    );
-
-    state.apply_input(
-        InputAction::Motion {
-            motion: Motion::Up,
-            count: 1,
-        },
-        80,
-        24,
-    );
-    assert_eq!(
-        state
-            .undo_tree
-            .as_ref()
-            .expect("missing undo tree")
-            .selected_node,
-        3
-    );
-
-    state.apply_input(
-        InputAction::Motion {
-            motion: Motion::Left,
-            count: 1,
-        },
-        80,
-        24,
-    );
-    assert_eq!(
-        state
-            .undo_tree
-            .as_ref()
-            .expect("missing undo tree")
-            .selected_node,
-        2
-    );
-
-    state.apply_input(
-        InputAction::Motion {
-            motion: Motion::Right,
-            count: 1,
-        },
-        80,
-        24,
-    );
-    assert_eq!(
-        state
-            .undo_tree
-            .as_ref()
-            .expect("missing undo tree")
-            .selected_node,
-        4
-    );
+    assert_eq!(undo_tree_selected(&state), 4);
+    undo_tree_motion(&mut state, Motion::Down, 2);
+    assert_eq!(undo_tree_selected(&state), 2);
+    undo_tree_motion(&mut state, Motion::Up, 1);
+    assert_eq!(undo_tree_selected(&state), 3);
+    undo_tree_motion(&mut state, Motion::Left, 1);
+    assert_eq!(undo_tree_selected(&state), 2);
+    undo_tree_motion(&mut state, Motion::Right, 1);
+    assert_eq!(undo_tree_selected(&state), 4);
 }
 
 #[test]
@@ -3322,38 +3282,11 @@ fn undo_tree_selection_tracks_source_history_changes() {
     let source_id = state.session.active_id();
 
     run_command(&mut state, "undo-tree");
-    assert_eq!(
-        state
-            .undo_tree
-            .as_ref()
-            .expect("missing undo tree")
-            .selected_node,
-        2
-    );
-    state.apply_input(
-        InputAction::Motion {
-            motion: Motion::Down,
-            count: 2,
-        },
-        80,
-        24,
-    );
-    assert_eq!(
-        state
-            .undo_tree
-            .as_ref()
-            .expect("missing undo tree")
-            .selected_node,
-        0
-    );
+    assert_eq!(undo_tree_selected(&state), 2);
+    undo_tree_motion(&mut state, Motion::Down, 2);
+    assert_eq!(undo_tree_selected(&state), 0);
 
-    let source_pane_id = state
-        .panes
-        .iter()
-        .find(|pane| pane.buffer_id == source_id)
-        .expect("missing source pane")
-        .id;
-    let _ = state.activate_pane(source_pane_id);
+    state.unfocus_undo_tree();
     state.apply_input(InputAction::Undo, 80, 24);
     let current = state
         .views
@@ -3362,160 +3295,61 @@ fn undo_tree_selection_tracks_source_history_changes() {
         .undo_history
         .current();
 
-    assert_eq!(
-        state
-            .undo_tree
-            .as_ref()
-            .expect("missing undo tree")
-            .selected_node,
-        current
-    );
+    assert_eq!(undo_tree_selected(&state), current);
     assert_eq!(current, 1);
-    let tree_buffer_id = state
-        .undo_tree
-        .as_ref()
-        .expect("missing undo tree")
-        .buffer_id;
-    let tree_text = state
-        .session
-        .buffer(tree_buffer_id)
-        .expect("missing undo tree buffer")
-        .to_string();
-    assert!(tree_text.contains("●  1"));
+    assert!(undo_tree_text(&state).contains("●  1"));
 }
 
 #[test]
-fn undo_tree_panes_resize_and_remember_width_for_the_session() {
+fn undo_tree_toggle_opens_focuses_and_closes_like_the_sidebar() {
     let (mut state, _path) = scratch_state("a");
-    state.set_editor_area_size(100, 20);
 
     run_command(&mut state, "undo-tree");
-
-    let tree = state.undo_tree.as_ref().expect("missing undo tree");
-    let tree_pane_id = tree.pane_id;
-    let preview_pane_id = tree.diff_pane_id;
-    let pane = state
-        .panes()
-        .iter()
-        .find(|pane| pane.id == tree.pane_id)
-        .expect("missing undo tree pane");
-    assert!(!pane.options.has_line_numbers);
-    assert!(pane.options.resizable);
-    let diff_pane = state
-        .panes()
-        .iter()
-        .find(|pane| pane.id == tree.diff_pane_id)
-        .expect("missing undo tree diff pane");
-    assert!(!diff_pane.options.has_line_numbers);
-    assert!(diff_pane.options.resizable);
-    assert!(!diff_pane.options.accessible);
-
-    let rects = state.pane_rects(100, 20);
-    let tree_rect = rects
-        .iter()
-        .find(|rect| rect.pane_id == tree.pane_id)
-        .expect("missing undo tree rect");
-    assert_eq!(tree_rect.width, 32);
-
-    let diff_rect = rects
-        .iter()
-        .find(|rect| rect.pane_id == tree.diff_pane_id)
-        .expect("missing undo tree diff rect");
-    assert_eq!(diff_rect.height, 8);
-
-    for key in [minui::KeyKind::Right, minui::KeyKind::Up] {
-        crate::event_loop::handle_editor_event(
-            &mut state,
-            &mut None,
-            minui::Event::KeyWithModifiers(minui::KeyWithModifiers {
-                key,
-                mods: minui::KeyModifiers::ctrl(),
-            }),
-        );
-    }
-    let rects = state.pane_rects(100, 20);
-    let tree_rect = rects
-        .iter()
-        .find(|rect| rect.pane_id == tree_pane_id)
-        .unwrap();
-    let preview_rect = rects
-        .iter()
-        .find(|rect| rect.pane_id == preview_pane_id)
-        .unwrap();
-    assert_eq!((tree_rect.width, tree_rect.height), (33, 12));
-    assert_eq!((preview_rect.width, preview_rect.height), (33, 7));
-
+    assert!(state.undo_tree_is_focused());
+    state.unfocus_undo_tree();
+    // From the editor, the toggle focuses the open panel.
     run_command(&mut state, "undo-tree");
-    assert!(state.undo_tree.is_none());
-    run_command(&mut state, "undo-tree");
+    assert!(state.undo_tree_is_visible());
+    assert!(state.undo_tree_is_focused());
+    // With the panel focused, it closes, and its buffers go with it.
     let tree = state.undo_tree.as_ref().unwrap();
-    let tree_pane_id = tree.pane_id;
-    let preview_pane_id = tree.diff_pane_id;
-    let rects = state.pane_rects(100, 20);
-    let tree_rect = rects
-        .iter()
-        .find(|rect| rect.pane_id == tree_pane_id)
-        .unwrap();
-    let preview_rect = rects
-        .iter()
-        .find(|rect| rect.pane_id == preview_pane_id)
-        .unwrap();
-    assert_eq!(tree_rect.width, 33);
-    assert_eq!(preview_rect.width, 33);
+    let (tree_id, diff_id) = (tree.buffer_id, tree.diff_buffer_id);
+    run_command(&mut state, "undo-tree");
+    assert!(!state.undo_tree_is_visible());
+    assert!(state.session.buffer(tree_id).is_none());
+    assert!(state.session.buffer(diff_id).is_none());
+}
 
-    state.configure_mouse(true, false, false, 3, 3);
-    state.set_mouse_viewport(0, 100, 21);
-    for (start_x, start_y, end_x, end_y) in
-        [(tree_rect.width, 0, 60, 0), (0, preview_rect.y - 1, 0, 6)]
-    {
-        for event in [
-            minui::Event::MouseClick {
-                x: start_x,
-                y: start_y,
-                button: minui::MouseButton::Left,
-            },
-            minui::Event::MouseDrag {
-                x: end_x,
-                y: end_y,
-                button: minui::MouseButton::Left,
-            },
-            minui::Event::MouseRelease {
-                x: end_x,
-                y: end_y,
-                button: minui::MouseButton::Left,
-            },
-        ] {
-            crate::event_loop::handle_editor_event(&mut state, &mut None, event);
-        }
-    }
-    let rects = state.pane_rects(100, 20);
-    let tree_rect = rects
-        .iter()
-        .find(|rect| rect.pane_id == tree_pane_id)
-        .unwrap();
-    let preview_rect = rects
-        .iter()
-        .find(|rect| rect.pane_id == preview_pane_id)
-        .unwrap();
-    assert_eq!((tree_rect.width, tree_rect.height), (60, 6));
-    assert_eq!((preview_rect.width, preview_rect.height), (60, 13));
-    assert_eq!(state.active_pane_id(), tree_pane_id);
+#[test]
+fn undo_tree_panel_width_resizes_and_is_remembered_for_the_session() {
+    let (mut state, _path) = scratch_state("a");
 
-    for (area_width, expected_width) in [(100, 60), (50, 37), (100, 60)] {
-        run_command(&mut state, "undo-tree");
-        assert!(state.undo_tree.is_none());
-        state.set_editor_area_size(area_width, 20);
-        run_command(&mut state, "undo-tree");
-        let tree = state.undo_tree.as_ref().unwrap();
-        for pane_id in [tree.pane_id, tree.diff_pane_id] {
-            let rect = state
-                .pane_rects(area_width as u16, 20)
-                .into_iter()
-                .find(|rect| rect.pane_id == pane_id)
-                .unwrap();
-            assert_eq!(rect.width, expected_width);
-        }
-    }
+    run_command(&mut state, "undo-tree");
+    // 32% of the width, at least 32 and at most 56 columns.
+    assert_eq!(state.undo_tree_width(100), 32);
+    assert_eq!(state.undo_tree_width(150), 48);
+    assert_eq!(state.undo_tree_width(300), 56);
+    // The editor keeps 20 columns; too little room hides the panel.
+    assert_eq!(state.undo_tree_width(40), 20);
+    assert_eq!(state.undo_tree_width(30), 0);
+
+    state.drag_undo_tree_width(40);
+    assert_eq!(state.undo_tree_width(100), 40);
+    run_command(&mut state, "undo-tree");
+    assert!(!state.undo_tree_is_visible());
+    assert_eq!(state.undo_tree_width(100), 0);
+    run_command(&mut state, "undo-tree");
+    assert_eq!(state.undo_tree_width(100), 40);
+
+    // Dragging past the minimum closes it and forgets the width.
+    state.drag_undo_tree_width(5);
+    assert!(!state.undo_tree_is_visible());
+    state.drag_undo_tree_width(14);
+    assert!(state.undo_tree_is_visible());
+    assert_eq!(state.undo_tree_width(100), 14);
+    state.drag_undo_tree_width(5);
+    run_command(&mut state, "undo-tree");
+    assert_eq!(state.undo_tree_width(100), 32);
 }
 
 #[test]
@@ -3677,6 +3511,8 @@ fn pane_focus_crossfades_and_reverses_from_current_brightness() {
             let midpoint = started + duration / 2;
             assert_eq!(state.pane_focus_dimming(active, midpoint), 0.5);
             assert_eq!(state.terminal_focus_dimming(midpoint), 0.5);
+            // The sidebar recedes with the editor while the terminal has focus.
+            assert_eq!(state.panel_dimming(midpoint), 0.5);
             for pane in state.panes().iter().filter(|pane| pane.id != active) {
                 assert_eq!(state.pane_focus_dimming(pane.id, midpoint), 1.0);
             }
@@ -3690,6 +3526,7 @@ fn pane_focus_crossfades_and_reverses_from_current_brightness() {
                 state.terminal_focus_dimming(expiry),
                 if focused { 0.0 } else { 1.0 }
             );
+            assert_eq!(state.panel_dimming(expiry), if focused { 1.0 } else { 0.0 });
         }
     }
 }
@@ -4310,7 +4147,10 @@ fn buffer_deletion_closes_shared_panes_and_keeps_a_valid_last_pane() {
 
     state.command_toggle_undo_tree();
     run_command(&mut state, &format!("bdel {}", source.get()));
-    assert!(state.undo_tree.is_none());
+    // The undo tree stays open and follows the buffer that replaced it.
+    state.sync_undo_tree();
+    assert_eq!(state.undo_tree_source(), Some(state.session.active_id()));
+    state.close_undo_tree();
     assert!(state.session.buffer(source).is_none());
     assert_eq!(state.panes.len(), 1);
     assert_eq!(state.session.summaries().len(), 1);

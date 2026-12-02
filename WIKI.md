@@ -33,7 +33,7 @@ directly, or move with `j`/`k` and press `Enter`:
 
 | Key | Action |
 | --- | --- |
-| `r` | Restore the previous session for the current directory. |
+| `r` | Restore the previous session for the current project. |
 | `f` | Open Finder. |
 | `e` | Open the file explorer. |
 | `n` | Create an empty, unnamed file. |
@@ -44,9 +44,10 @@ Use `:dashboard` to reopen it while editing. Open buffers and unsaved edits are
 preserved; `Escape` returns to the previous buffer.
 
 Sessions remember saved files, their cursor positions, and the active file when
-Redox exits. They live under the Redox state directory in `sessions/`. Exiting
-an empty dashboard leaves the previous session intact. Unsaved contents and
-split layouts are not restored.
+Redox exits. Each project keeps its own, in `.redox/session.json` (see
+[project state](CONFIGURATION.md#project-state)). Exiting an empty dashboard
+leaves the previous session intact. Unsaved contents and split layouts are not
+restored.
 
 Name a new buffer on its first write, for example `:w file.rs`. The extension
 selects syntax highlighting and the existing formatting tools. A failed write
@@ -102,6 +103,9 @@ line.
 | `:bp` / `:bprev` | Switch to the previous buffer in MRU order. |
 | `:b <name/number>` / `:buffer <name/number>` | Show an existing buffer in the current pane using its ID from `:ls`, filename, full path, or unique partial name. Switching preserves unsaved edits. |
 | `:bd [name/number]` / `:bdelete [name/number]` | Delete the current or specified buffer from the session and close its panes. The last pane switches to another buffer or a blank buffer. Files on disk are kept; unsaved buffers require `:bd!` to discard changes. |
+| `:tab <number>` | With the tab bar enabled, switch to the tab at that position, counting from 1. |
+| `:tab pin` | Pin the current tab to the start of the tab bar, or unpin it. Pins are saved with the project and reopen with it. Closing a pinned tab asks for `y` first; `:bd!` closes it without asking. |
+| `:sidebar` | Toggle the sidebar file tree. |
 | `:enew` / `:ene` | Open a new unnamed buffer in the current pane, keeping the previous buffer and its unsaved edits. |
 | `:ls` | List one row per buffer: `>` marks the current buffer, `[1,2]` lists its panes, `[hidden]` marks a hidden buffer, `+` marks unsaved edits, and `!` marks changes on disk. A fullscreen icon (or `^`) marks the zoomed pane; the other panes are minimised. File-type icons appear when icons are enabled. |
 | `:delm {marks}` / `:delmarks {marks}` | Delete the current buffer's named marks, given as letters and ranges, e.g. `:delm a c-e`. `:delm!` deletes all of them. |
@@ -111,7 +115,7 @@ line.
 | `:rain` | Toggle rain mode. |
 | `:zen` | Toggle zen mode. |
 | `:perf` / `:perf popup` | Toggle the performance metrics popup. |
-| `:undo-tree` | Toggle the undo tree pane. |
+| `:undo-tree` | Open and focus the undo tree panel, focus it when it is open, or close it when it has focus. |
 | `:lsp list` | Open the language tools marketplace. |
 | `:lsp status` | Show the active buffer's detected language tools. |
 
@@ -250,7 +254,7 @@ are not supported, at least not yet.
 | `<space><space>` | Open the fuzzy file finder for the launch directory. |
 | `<space>e` | Toggle the file explorer. |
 | `<space>z` | Toggle zen mode, with a centred viewport and syntax colour in the current scope. |
-| `<space>u` | Toggle the undo tree pane. |
+| `<space>u` | Open and focus the undo tree panel, focus it, or close it when it has focus. |
 | `<space>x` | Toggle the diagnostics list for the current file. |
 | `<space>ca` | Show quick fixes for the diagnostic under the cursor. |
 | `gd` | Go to symbol definition using the active LSP. |
@@ -260,15 +264,24 @@ are not supported, at least not yet.
 | `ctrl+shift+p` | Open the pinboard for the current file or selected finder entry. |
 | `ctrl+1` ... `ctrl+5` | Open a pinned file slot. |
 
+The undo tree is a docked panel on the side opposite the sidebar: on the right
+when the sidebar is on the left, and on the left when it is on the right. It
+shows the history of the file in the editor and follows it: switching tabs,
+opening a file from the sidebar, or moving to another split shows that file's
+history, and the panel stays open until you close it. Like the sidebar, it
+doesn't dim while the editor has focus.
+
 Undo tree controls:
 
 | Keys | Behaviour |
 | ---- | --------- |
-| `<space>u` or `:undo-tree` | Toggle the undo tree pane. |
+| `<space>u` or `:undo-tree` | Open and focus the panel, focus it, or close it when it has focus. |
 | `j` / `k` or `Down` / `Up` | Move between undo states. |
 | `h` / `l` or `Left` / `Right` | Move to the parent state / newest child state. |
-| `Enter` | Restore the selected undo state. |
-| `Escape` / `ctrl+c` | Close the undo tree pane. |
+| `Enter` | Restore the selected undo state, keeping focus in the panel. |
+| `Escape` / `ctrl+c` | Return focus to the editor, leaving the panel open. |
+| `:q` | Close the panel. |
+| `ctrl+h` / `ctrl+l` | Move focus between the panel and the editor. |
 
 Finder controls:
 
@@ -282,6 +295,8 @@ Finder controls:
 | `ctrl+shift+p` | Pin the selected finder entry. |
 | `ctrl+1` ... `ctrl+5` | Open a pinned file slot. |
 | `Escape` / `ctrl+c` | Close the finder. |
+
+Each project has its own pinboard, saved in its `.redox/pinboard.json`.
 
 Pinboard controls:
 

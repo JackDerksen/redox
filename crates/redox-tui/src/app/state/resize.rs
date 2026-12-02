@@ -3,6 +3,8 @@
 use minui::widgets::WidgetArea as Rect;
 
 use super::{EditorState, PaneId, SplitAxis, SplitDirection, SplitNode, SplitSize, split_lengths};
+use crate::config::MIN_SIDEBAR_WIDTH;
+use crate::ui::widgets::panel::PanelSide;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum SplitSide {
@@ -14,6 +16,20 @@ pub(super) enum SplitSide {
 pub(super) enum ResizeTarget {
     Editor(Vec<SplitSide>),
     Terminal,
+    /// A docked panel's inner edge. Holds the column of its outer side: the
+    /// left edge when docked left, or one past the right edge when docked right.
+    Panel {
+        panel: DockedPanel,
+        outer: u16,
+        docked_left: bool,
+    },
+}
+
+/// The docked panels, which sit outside the split layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DockedPanel {
+    Sidebar,
+    UndoTree,
 }
 
 impl EditorState {
@@ -39,6 +55,21 @@ impl EditorState {
             if axis == SplitAxis::Horizontal {
                 self.terminal.resize_height(amount);
                 self.request_redraw();
+            }
+            return;
+        }
+        if self.undo_tree_is_focused() {
+            // Left and Right move the panel's edge, as dragging it does.
+            if let Some(width) = self.undo_tree_drawn_width() {
+                let grow = match (self.undo_tree_side(), amount) {
+                    (PanelSide::Left, 1) | (PanelSide::Right, -1) => 1,
+                    _ => -1,
+                };
+                if axis == SplitAxis::Vertical {
+                    self.drag_undo_tree_width(
+                        width.saturating_add_signed(grow).max(MIN_SIDEBAR_WIDTH),
+                    );
+                }
             }
             return;
         }
@@ -99,6 +130,22 @@ impl EditorState {
             ResizeTarget::Terminal => {
                 self.terminal.move_separator(row);
                 self.request_redraw();
+            }
+            ResizeTarget::Panel {
+                panel,
+                outer,
+                docked_left,
+            } => {
+                // The edge sits one cell in from the panel's inner side.
+                let width = if *docked_left {
+                    column.saturating_sub(*outer).saturating_add(2)
+                } else {
+                    outer.saturating_sub(column).saturating_add(1)
+                };
+                match panel {
+                    DockedPanel::Sidebar => self.drag_sidebar_width(width),
+                    DockedPanel::UndoTree => self.drag_undo_tree_width(width),
+                }
             }
             ResizeTarget::Editor(path) => {
                 let Some((SplitNode::Split { axis, .. }, area)) =

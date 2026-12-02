@@ -38,6 +38,7 @@ pub(crate) fn draw_dashboard_view(
         state.mode == crate::app::EditorMode::Normal,
         state.dashboard_logo_progress(Instant::now()),
     )?;
+    crate::view::draw_sidebar_overlay(state, style, window)?;
     if let Some(popup) = state.finder_popup() {
         let mouse = draw_finder_popup(&popup, style, window)?;
         state.mouse.popups.push(mouse);
@@ -186,6 +187,7 @@ pub(crate) fn draw_rain_view(
     }
 
     build_editor_status_bar(state, style).draw(window)?;
+    crate::view::draw_sidebar_overlay(state, style, window)?;
     if matches!(
         state.mode,
         crate::app::EditorMode::Command | crate::app::EditorMode::Search
@@ -226,6 +228,7 @@ pub(crate) fn draw_substitute_preview_view(
         },
     )?;
     build_editor_status_bar(state, style).draw(window)?;
+    crate::view::draw_sidebar_overlay(state, style, window)?;
     let mouse = draw_command_line_popup(state, style, window)?;
     state.mouse.popups.extend(mouse);
     let _ = draw_notification_toast(state, style, window)?;

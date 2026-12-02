@@ -1004,6 +1004,11 @@ impl InputState {
         Ok(())
     }
 
+    /// Whether a count, operator, or multi-key sequence is waiting for more keys.
+    pub(crate) fn has_pending_input(&self) -> bool {
+        self.pending_input().is_some()
+    }
+
     fn pending_input(&self) -> Option<PendingInput> {
         let pending = PendingInput {
             sequence: self.pending_sequence.clone(),

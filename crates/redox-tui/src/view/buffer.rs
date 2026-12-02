@@ -1,7 +1,6 @@
 //! Drawing a buffer snapshot with its syntax, search, selection and diagnostic overlays.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::time::Instant;
 
 use minui::prelude::render::{Color, Window};
@@ -9,7 +8,7 @@ use redox_core::{BufferId, TextBuffer};
 
 use crate::GUTTER_CONTENT_PADDING;
 use crate::app::state::{HighlightKind, OneShotHighlight};
-use crate::app::{EditorState, FramePerfSample, UndoTreeSurfaceRole};
+use crate::app::{EditorState, FramePerfSample};
 use crate::ui::overlays::{
     HighlightFade, LineDecorations, YankHighlight, active_delimiter_highlights,
     active_scope_indent_guides, draw_delimiter_highlights, draw_indent_guides,
@@ -20,10 +19,7 @@ use crate::ui::syntax::{
     scope_guides_enabled,
 };
 use crate::ui::text_style::TextStyle;
-use crate::ui::{
-    TextViewport, UNDO_TREE_HEADER_ROWS, UiStyle, draw_undo_tree_lines,
-    draw_undo_tree_preview_lines, language_for_path,
-};
+use crate::ui::{TextViewport, UiStyle, language_for_path};
 use crate::view::cells::{
     occupied_visible_cells, search_highlight_cells, selected_visible_cells,
     visual_selection_visible_cells,
@@ -278,30 +274,16 @@ pub(crate) fn draw_buffer_snapshot_for_id(
         .substitute_preview()
         .filter(|_| buffer_id == state.session.active_id())
         .map(|preview| style.substitute_colors(preview.replacing));
-    let undo_tree_role = state.undo_tree_surface_role(buffer_id);
-    let undo_tree_line_spans = state
-        .undo_tree_line_spans(buffer_id)
-        .cloned()
-        .unwrap_or_else(|| Arc::new([]));
-    let undo_tree_preview_separator_row = state.undo_tree_preview_separator_row(buffer_id);
-    let git_diff = undo_tree_role
-        .is_none()
-        .then(|| state.git_diff_for_buffer(buffer_id).cloned())
-        .flatten();
+    let git_diff = state.git_diff_for_buffer(buffer_id).cloned();
     let show_marker_column = has_line_numbers
         && state
             .session
             .buffer(buffer_id)
             .is_some_and(|buffer| marker_column_visible(buffer, git_diff.as_ref()));
-    let syntax_language = undo_tree_role
-        .is_none()
-        .then(|| {
-            state
-                .session
-                .meta(buffer_id)
-                .and_then(|meta| language_for_path(meta.path.as_deref()))
-        })
-        .flatten();
+    let syntax_language = state
+        .session
+        .meta(buffer_id)
+        .and_then(|meta| language_for_path(meta.path.as_deref()));
     let source = state.session.buffer(buffer_id).cloned();
     let Some(result) = state.with_buffer_display_view_mut(buffer_id, |buffer, view, preview| {
         let (scroll_x, mut scroll_y) = view.cursor.viewport_scroll();
@@ -314,37 +296,6 @@ pub(crate) fn draw_buffer_snapshot_for_id(
                 .display_position(source, redox_core::Pos::new(scroll_y, 0))
                 .line;
         }
-        if let Some(role) = undo_tree_role {
-            return match role {
-                UndoTreeSurfaceRole::Tree => {
-                    let content_height = height.saturating_sub(UNDO_TREE_HEADER_ROWS);
-                    let (first_line, lines) =
-                        visible_buffer_lines(buffer, scroll_y, content_height as usize);
-                    draw_undo_tree_lines(
-                        window,
-                        width,
-                        style.undo_tree,
-                        &lines,
-                        &undo_tree_line_spans,
-                        (first_line, view.cursor.cursor.line),
-                        style.icons_enabled,
-                    )
-                }
-                UndoTreeSurfaceRole::Preview => {
-                    let (first_line, lines) =
-                        visible_buffer_lines(buffer, scroll_y, height as usize);
-                    draw_undo_tree_preview_lines(
-                        window,
-                        width,
-                        scroll_x,
-                        style.undo_tree,
-                        &lines,
-                        (first_line, undo_tree_preview_separator_row),
-                    )
-                }
-            };
-        }
-
         let total_lines = buffer.len_lines().max(1);
         let gutter_w = if has_line_numbers {
             line_number_gutter_width(total_lines, u16::from(show_marker_column))

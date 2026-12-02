@@ -1,24 +1,180 @@
-use crate::ui::text_style::TextStyle;
+//! Draws the undo tree panel: the history graph above, and a preview of the
+//! selected change below a rule.
+
+use minui::widgets::WindowView;
 use minui::{Color, Result, Style, TabPolicy, Window, cell_width};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::app::state::{UndoTreeLineRole, UndoTreeLineSpan};
+use crate::app::EditorState;
+use crate::app::state::{UndoTreeLineRole, UndoTreeLineSpan, UndoTreeSection};
+use crate::ui::UiStyle;
 use crate::ui::icons::UNDO_TREE;
 use crate::ui::render::LineViewport;
 use crate::ui::style::UndoTreeStyle;
+use crate::ui::text_style::TextStyle;
+use crate::ui::widgets::panel::{
+    PanelContent, PanelSide, PanelStyle, draw_panel_frame, draw_panel_rule, draw_panel_title,
+    panel_content,
+};
 use crate::ui::widgets::popup::clip_text_to_cells;
 
 // Credit to https://github.com/mbbill/undotree for the inspiration here.
 
 const UNDO_TREE_TAB_POLICY: TabPolicy = TabPolicy::Fixed(4);
 const PREVIEW_HEADER_ROWS: usize = 2;
-pub const UNDO_TREE_HEADER_ROWS: u16 = 2;
+/// Rows above the tree: the title.
+pub const UNDO_TREE_HEADER_ROWS: u16 = 1;
 const UNDO_TREE_TITLE: &str = "Undo tree";
-const UNDO_TREE_TITLE_COL: u16 = 2;
 const PREVIEW_CONTENT_COL: u16 = 4;
+/// The tree keeps at least this many rows before the preview takes any.
+const MIN_TREE_ROWS: u16 = 4;
 
 pub(crate) fn undo_tree_preview_content_width(width: usize) -> usize {
     width.saturating_sub(PREVIEW_CONTENT_COL as usize + 1)
+}
+
+/// Where the panel's sections sit, in the panel's own rows and columns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct UndoTreePanelLayout {
+    pub(crate) content: PanelContent,
+    pub(crate) tree_top: u16,
+    pub(crate) tree_rows: u16,
+    /// The preview's first row; a rule sits just above it.
+    pub(crate) preview_top: u16,
+    /// No rows when the panel is too short to show a preview.
+    pub(crate) preview_rows: u16,
+}
+
+impl UndoTreePanelLayout {
+    /// The section on panel row `row`. The rule belongs to the preview.
+    pub(crate) fn section_at(&self, row: u16) -> UndoTreeSection {
+        if row < self.tree_top {
+            UndoTreeSection::Header
+        } else if row < self.tree_top + self.tree_rows || self.preview_rows == 0 {
+            UndoTreeSection::Tree
+        } else {
+            UndoTreeSection::Preview
+        }
+    }
+}
+
+/// Splits a `width` × `height` panel into its title, tree, and preview.
+pub(crate) fn undo_tree_panel_layout(
+    width: u16,
+    height: u16,
+    side: PanelSide,
+    style: &UndoTreeStyle,
+) -> UndoTreePanelLayout {
+    let content = panel_content(width, side);
+    let body = height.saturating_sub(UNDO_TREE_HEADER_ROWS);
+    let share = (u32::from(body) * u32::from(style.preview_height_percent) / 100) as u16;
+    let preview = share.clamp(
+        style.preview_min_height,
+        style.preview_max_height.max(style.preview_min_height),
+    );
+    let (tree_rows, preview_rows) = if body >= preview + 1 + MIN_TREE_ROWS {
+        (body - preview - 1, preview)
+    } else {
+        (body, 0)
+    };
+    UndoTreePanelLayout {
+        content,
+        tree_top: UNDO_TREE_HEADER_ROWS,
+        tree_rows,
+        preview_top: UNDO_TREE_HEADER_ROWS + tree_rows + 1,
+        preview_rows,
+    }
+}
+
+/// Draws the panel into `window`, its frame included.
+pub(crate) fn draw_undo_tree_panel(
+    state: &mut EditorState,
+    style: &UiStyle,
+    window: &mut dyn Window,
+) -> Result<()> {
+    let (width, height) = window.get_size();
+    let side = state.undo_tree_side();
+    let colors = style.undo_tree;
+    let layout = undo_tree_panel_layout(width, height, side, &colors);
+    let Some(frame) = state.undo_tree_frame(layout) else {
+        return Ok(());
+    };
+    let panel = PanelStyle {
+        surface: colors.text,
+        border: colors.border,
+        gap: TextStyle {
+            format: Default::default(),
+            ..style.editor_text
+        },
+    };
+    let Some(content) = draw_panel_frame(window, &panel, side)? else {
+        return Ok(());
+    };
+
+    // Header: what the panel is, then the file whose history it shows.
+    let title = if style.icons_enabled {
+        format!(" {UNDO_TREE} {UNDO_TREE_TITLE}")
+    } else {
+        format!(" {UNDO_TREE_TITLE}")
+    };
+    let room = content.width as usize;
+    let title_w = draw_panel_title(window, content, 0, &title, room, colors.title)?;
+    if !frame.title.is_empty() && title_w + 3 < room {
+        let file = format!(" · {}", frame.title);
+        let x = content.x + title_w as u16;
+        draw_panel_title(
+            window,
+            PanelContent {
+                x,
+                width: content.width - title_w as u16,
+            },
+            0,
+            &file,
+            room - title_w,
+            colors.timestamp,
+        )?;
+    }
+
+    let mut tree = WindowView {
+        window: &mut *window,
+        x_offset: content.x,
+        y_offset: layout.tree_top,
+        scroll_x: 0,
+        scroll_y: 0,
+        width: content.width,
+        height: layout.tree_rows,
+    };
+    draw_undo_tree_lines(
+        &mut tree,
+        content.width,
+        colors,
+        &frame.tree_lines,
+        &frame.line_spans,
+        (frame.tree_first_line, frame.selected_line),
+        frame.focused,
+    )?;
+
+    if layout.preview_rows > 0 {
+        draw_panel_rule(window, content, layout.preview_top - 1, colors.border)?;
+        let mut preview = WindowView {
+            window: &mut *window,
+            x_offset: content.x,
+            y_offset: layout.preview_top,
+            scroll_x: 0,
+            scroll_y: 0,
+            width: content.width,
+            height: layout.preview_rows,
+        };
+        draw_undo_tree_preview_lines(
+            &mut preview,
+            content.width,
+            frame.preview_scroll_x,
+            colors,
+            &frame.preview_lines,
+            (frame.preview_first_line, frame.preview_separator_row),
+        )?;
+    }
+    Ok(())
 }
 
 pub fn draw_undo_tree_lines(
@@ -28,9 +184,8 @@ pub fn draw_undo_tree_lines(
     lines: &[String],
     line_spans: &[Vec<UndoTreeLineSpan>],
     (first_line, selected_line): (usize, usize),
-    icons_enabled: bool,
+    focused: bool,
 ) -> Result<()> {
-    draw_undo_tree_header(window, width, style, icons_enabled)?;
     for (row, line) in lines.iter().enumerate() {
         let is_selected = first_line.saturating_add(row) == selected_line;
         let spans = line_spans
@@ -40,43 +195,14 @@ pub fn draw_undo_tree_lines(
         draw_undo_tree_line(
             window,
             width,
-            (row as u16).saturating_add(UNDO_TREE_HEADER_ROWS),
+            row as u16,
             line,
             spans,
             style,
-            is_selected,
+            (is_selected, focused),
         )?;
     }
     Ok(())
-}
-
-fn draw_undo_tree_header(
-    window: &mut dyn Window,
-    width: u16,
-    style: UndoTreeStyle,
-    icons_enabled: bool,
-) -> Result<()> {
-    fill_row(window, width, 0, style.text)?;
-    let title = undo_tree_title(icons_enabled);
-    let title = clip_text_to_cells(&title, width.saturating_sub(UNDO_TREE_TITLE_COL) as usize);
-    if width > UNDO_TREE_TITLE_COL {
-        window.write_str_styled(0, UNDO_TREE_TITLE_COL, &title, Style::from(style.title))?;
-    }
-    if window.get_size().1 > 1 {
-        fill_row(window, width, 1, style.text)?;
-        if width > 2 {
-            window.write_str_styled(1, 1, &"─".repeat(width as usize - 2), style.edge.into())?;
-        }
-    }
-    Ok(())
-}
-
-fn undo_tree_title(icons_enabled: bool) -> String {
-    if icons_enabled {
-        format!("{UNDO_TREE} {UNDO_TREE_TITLE}")
-    } else {
-        UNDO_TREE_TITLE.to_owned()
-    }
 }
 
 pub fn draw_undo_tree_preview_lines(
@@ -108,7 +234,7 @@ fn draw_undo_tree_line(
     line: &str,
     spans: &[UndoTreeLineSpan],
     style: UndoTreeStyle,
-    is_selected: bool,
+    (is_selected, focused): (bool, bool),
 ) -> Result<()> {
     let bg = if is_selected {
         style.selected.bg
@@ -145,7 +271,8 @@ fn draw_undo_tree_line(
         };
         col = write_grapheme(window, width, row, col, &ch.to_string(), colors)?;
     }
-    if is_selected && width > 0 {
+    // The bar marks where keys move the selection, so only with focus.
+    if is_selected && focused && width > 0 {
         window.write_str_styled(
             row,
             0,

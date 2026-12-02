@@ -44,6 +44,8 @@ pub struct Config {
     pub which_key: WhichKeyConfig,
     pub zen: ZenConfig,
     pub save: SaveConfig,
+    pub explorer: ExplorerConfig,
+    pub tabline: TablineConfig,
     pub popups: BTreeMap<String, PopupSize>,
     pub keybindings: BTreeMap<String, BTreeMap<String, String>>,
     pub bind: Vec<BindConfig>,
@@ -73,6 +75,8 @@ impl Default for Config {
             which_key: WhichKeyConfig::default(),
             zen: ZenConfig::default(),
             save: SaveConfig::default(),
+            explorer: ExplorerConfig::default(),
+            tabline: TablineConfig::default(),
             popups: BTreeMap::new(),
             keybindings: BTreeMap::new(),
             bind: Vec::new(),
@@ -188,6 +192,61 @@ impl Default for SaveConfig {
             expand_tabs: true,
         }
     }
+}
+
+/// Which file explorer `<leader>e` and `:explorer` open.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExplorerLayout {
+    /// The editable, oil-style directory popup.
+    #[default]
+    Popup,
+    /// A persistent, editable project tree docked beside the editor.
+    Sidebar,
+}
+
+pub const MIN_SIDEBAR_WIDTH: u16 = 12;
+
+/// Which edge of the window the sidebar docks to.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SidebarPosition {
+    /// Beside the editor, which narrows to make room.
+    #[default]
+    Left,
+    /// Over the right edge of the editor, which keeps its full width.
+    Right,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ExplorerConfig {
+    pub style: ExplorerLayout,
+    pub sidebar_width: u16,
+    pub sidebar_position: SidebarPosition,
+    pub sidebar_show_hidden: bool,
+    pub sidebar_open_on_start: bool,
+    pub sidebar_follow_current_file: bool,
+}
+
+impl Default for ExplorerConfig {
+    fn default() -> Self {
+        Self {
+            style: ExplorerLayout::Popup,
+            sidebar_width: 30,
+            sidebar_position: SidebarPosition::Left,
+            sidebar_show_hidden: true,
+            sidebar_open_on_start: false,
+            sidebar_follow_current_file: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TablineConfig {
+    pub enabled: bool,
+    pub hide_single_buffer: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -327,6 +386,9 @@ impl Config {
         validate_percent(Some(self.zen.width_percent), "zen.width_percent")?;
         if self.zen.min_width == 0 {
             bail!("zen.min_width must be at least 1");
+        }
+        if self.explorer.sidebar_width < MIN_SIDEBAR_WIDTH {
+            bail!("explorer.sidebar_width must be at least {MIN_SIDEBAR_WIDTH}");
         }
         if !(0.0..=1.0).contains(&self.background_dimming) {
             bail!("background_dimming must be between 0.0 and 1.0");

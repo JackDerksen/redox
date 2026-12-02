@@ -51,6 +51,14 @@ pub(crate) fn session_path(directory: &Path) -> PathBuf {
     ))
 }
 
+/// Where per-directory state goes for a directory outside any project.
+pub(crate) fn directory_state_dir(directory: &Path) -> PathBuf {
+    state_root().join("projects").join(format!(
+        "{:0HASH_HEX_DIGITS$x}",
+        stable_hash(directory.as_os_str().as_encoded_bytes())
+    ))
+}
+
 pub(crate) fn load_session(path: &Path) -> io::Result<Option<SessionSnapshot>> {
     match fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes)
@@ -66,14 +74,8 @@ pub(crate) fn save_session(path: &Path, snapshot: &SessionSnapshot) -> io::Resul
     if snapshot.files.is_empty() {
         return Ok(());
     }
-    let directory = path.parent().unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(directory)?;
-    let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
-    serde_json::to_writer(&mut temporary, snapshot).map_err(io::Error::other)?;
-    temporary.flush()?;
-    temporary.as_file().sync_all()?;
-    temporary.persist(path).map_err(|error| error.error)?;
-    Ok(())
+    let bytes = serde_json::to_vec(snapshot).map_err(io::Error::other)?;
+    crate::project::write_atomically(path, &bytes)
 }
 
 pub fn state_root() -> PathBuf {

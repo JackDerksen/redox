@@ -104,6 +104,37 @@ pub(crate) fn marker_column_visible(
     buffer.marks().next().is_some() || git_diff.is_some_and(|diff| !diff.stats.is_empty())
 }
 
+/// Whether every pane against the editor's left edge shows the marker
+/// column; a left sidebar then lets those signs take its gap cell.
+pub(crate) fn left_panes_show_marker_column(state: &EditorState, width: u16, height: u16) -> bool {
+    let mut left = state
+        .pane_rects(width, height)
+        .into_iter()
+        .filter(|rect| rect.x == 0)
+        .peekable();
+    left.peek().is_some() && left.all(|rect| pane_shows_marker_column(state, rect.pane_id))
+}
+
+fn pane_shows_marker_column(state: &EditorState, pane_id: PaneId) -> bool {
+    if !state.pane_options(pane_id).has_line_numbers || (state.zen.enabled && state.zen.hide_gutter)
+    {
+        return false;
+    }
+    let buffer_id = if pane_id == state.active_pane_id() {
+        state.session.active_id()
+    } else {
+        match state.panes().iter().find(|pane| pane.id == pane_id) {
+            Some(pane) => pane.buffer_id,
+            None => return false,
+        }
+    };
+    let git_diff = state.git_diff_for_buffer(buffer_id);
+    state
+        .session
+        .buffer(buffer_id)
+        .is_some_and(|buffer| marker_column_visible(buffer, git_diff))
+}
+
 pub(crate) fn line_number_gutter_width(total_lines: usize, marker_width: u16) -> u16 {
     let digits = total_lines.max(1).ilog10() as u16 + 1;
     digits.saturating_add(marker_width).saturating_add(1)

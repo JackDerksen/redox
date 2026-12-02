@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use minui::Event;
@@ -131,7 +131,11 @@ impl EditorState {
             };
             match hotkey {
                 Some('r') => {
-                    let path = storage::session_path(self.session.launch_dir());
+                    let mut path = self.previous_session_path();
+                    if !path.exists() {
+                        // Sessions saved before projects kept their own.
+                        path = storage::session_path(self.session.launch_dir());
+                    }
                     self.restore_previous_session(&path);
                 }
                 Some('f') => self.open_finder(),
@@ -156,6 +160,21 @@ impl EditorState {
         true
     }
 
+    /// Where the session is kept: with the project, once one is attached.
+    pub(crate) fn previous_session_path(&self) -> PathBuf {
+        match &self.project {
+            Some(project) => project.session_path(),
+            None => storage::session_path(self.session.launch_dir()),
+        }
+    }
+
+    /// The directory a saved session belongs to.
+    fn session_directory(&self) -> &Path {
+        self.project
+            .as_ref()
+            .map_or(self.session.launch_dir(), |project| project.root())
+    }
+
     pub(crate) fn save_previous_session(&self, path: &Path) -> std::io::Result<()> {
         let files = self
             .session
@@ -176,7 +195,7 @@ impl EditorState {
         storage::save_session(
             path,
             &SessionSnapshot {
-                directory: self.session.launch_dir().to_path_buf(),
+                directory: self.session_directory().to_path_buf(),
                 files,
             },
         )
@@ -184,7 +203,12 @@ impl EditorState {
 
     fn restore_previous_session(&mut self, path: &Path) {
         let snapshot = match storage::load_session(path) {
-            Ok(Some(snapshot)) if snapshot.directory == self.session.launch_dir() => snapshot,
+            Ok(Some(snapshot))
+                if snapshot.directory == self.session_directory()
+                    || snapshot.directory == self.session.launch_dir() =>
+            {
+                snapshot
+            }
             Ok(_) => {
                 self.set_status("no previous session for this directory");
                 return;
@@ -242,6 +266,30 @@ impl EditorState {
 mod tests {
     use super::*;
     use redox_core::EditorSession;
+
+    #[test]
+    fn sessions_are_kept_with_the_project() {
+        let _lock = super::super::global_test_state_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let file = root.join("notes.txt");
+        std::fs::write(&file, "alpha\n").unwrap();
+        let project = crate::project::Project::in_tree(root.clone());
+
+        let mut previous = EditorState::new(EditorSession::open_initial_file(&file).unwrap());
+        previous.attach_project(project.clone());
+        let path = previous.previous_session_path();
+        assert_eq!(path, root.join(".redox/session.json"));
+        previous.save_previous_session(&path).unwrap();
+
+        // Redox's own launch directory differs from the project's root here.
+        let mut restored = EditorState::new(EditorSession::open_initial_unnamed().unwrap());
+        restored.attach_project(project);
+        restored.restore_previous_session(&path);
+        assert_eq!(restored.session.active_meta().path, Some(file));
+    }
 
     #[test]
     fn sessions_round_trip_files_focus_and_cursors_without_erasing_on_empty_exit() {

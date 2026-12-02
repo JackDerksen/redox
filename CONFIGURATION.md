@@ -85,16 +85,45 @@ to the current directory:
 
 ~/.local/state/redox/
 ├── installed-tools.json
-├── pinned-files.json
 ├── update-check.json
 ├── logs/                # Created only when logging is enabled
 │   ├── recent/          # One bounded JSON Lines file per editor session
 │   └── reports/         # Preserved notes and history, never rotated
 ├── undo-history/
-├── sessions/            # Open files and cursor positions, grouped by launch directory
+├── projects/            # Project state for directories outside any project
+├── pinned-files.json    # Older global pinboard, read once per new project
+├── sessions/            # Older sessions, read until a project saves its own
 └── legacy/
     └── lsp.json
 ```
+
+### Project state
+
+State that belongs to one project lives in a `.redox` directory at the
+project's root, like `.vscode` or `.idea`:
+
+```text
+my-project/.redox/
+├── .gitignore           # Written when Redox creates the directory
+├── tabs.json            # Pinned tabs, in order
+├── pinboard.json        # Pinboard slots
+└── session.json         # Open files and cursors, for the dashboard's restore
+```
+
+The project root is the nearest directory above the launch directory, or the
+directory given to `redox <dir>`, that has a `.redox` directory, otherwise the
+nearest git repository. Outside any project, Redox keeps the same files in
+`projects/` under its state directory, keyed by the launch directory, so it
+never adds `.redox` to a folder that is not a project.
+
+When Redox creates `.redox`, it adds a `.gitignore` that makes git ignore the
+whole directory, since its contents are personal. Delete that file to commit
+what is inside; Redox does not write it again for an existing directory.
+
+A project without a pinboard yet starts from the files on the older global
+pinboard that lie inside it, and the dashboard restores an older session for
+the launch directory until the project has saved its own. Neither older file
+is changed.
 
 On startup, Redox moves older `installed_lsps.json`, `pinned_files.txt`,
 `undo-tree/`, and `lsp.json` entries out of the configuration directory. Files
@@ -221,7 +250,7 @@ second click.
 | Symbol information | Scroll the documentation. |
 | Command and search | Click to position the input cursor. Wheel events are ignored. |
 | Which-key | Click a concrete key to use it; placeholders still require keyboard input. |
-| Undo tree | Scroll the history vertically or its preview in either direction; click a history row to select it, or click the file pane to return to editing. Drag its pane dividers to resize the history and preview. Scrolling does not change keyboard focus or restore a revision. Selecting another revision resets the preview's scroll position. |
+| Undo tree | Scroll the history vertically or its preview in either direction; click a history row to focus the panel and select it, or click the editor to return to editing. Drag the panel's edge to resize it, as with the sidebar. Scrolling does not change keyboard focus or restore a revision. Selecting another revision resets the preview's scroll position. |
 
 Left-click outside a popup to dismiss it. For stacked popups, this closes only
 the top one, and the click does not also activate the editor underneath. An
@@ -453,6 +482,159 @@ Go files (gofmt requires them) and Makefiles (`Makefile`, `makefile`,
 two trailing spaces mark a line break. Neither pass touches `*.tsv`, `*.diff`, or
 `*.patch` files. Both passes edit lines in place, so marks stay where they were.
 
+## Explorer
+
+Redox has two file explorers. `<leader>e`, `:explorer`, and the dashboard's
+explorer entry open the one chosen by `style`.
+
+```toml
+[explorer]
+style = "popup"
+sidebar_width = 30
+sidebar_position = "left"
+sidebar_show_hidden = true
+sidebar_open_on_start = false
+sidebar_follow_current_file = true
+```
+
+| Option | Default | Behaviour |
+| --- | --- | --- |
+| `style` | `"popup"` | `"popup"` opens the editable, oil-style directory popup. `"sidebar"` docks an editable project tree beside the editor. |
+| `sidebar_position` | `"left"` | `"left"` narrows the editor to make room for the sidebar. `"right"` draws the sidebar over the right side of the editor, which keeps its full width. |
+| `sidebar_width` | `30` | The widest the sidebar sizes itself, in columns including its border, from `12`. When it first opens, the sidebar fits its widest listed row, up to this width, and keeps that width. Drag the border with the mouse to set a width for the session; it then stays at that width. Drag it narrower than 12 columns to close the sidebar; it forgets the dragged width and fits its rows again when reopened. The editor always keeps at least 20 columns; narrower terminals hide the sidebar. |
+| `sidebar_show_hidden` | `true` | List dotfiles and dot-directories, `.git` included. `g.` in the tree toggles them for the session. |
+| `sidebar_open_on_start` | `false` | Open the sidebar, without focus, when Redox starts. Requires `style = "sidebar"`. |
+| `sidebar_follow_current_file` | `true` | Expand the tree to the file shown in the editor and select it whenever the editor switches files. The tree keeps its scroll position; focusing it brings the file into view. |
+
+The sidebar is rooted at the directory Redox was launched from; `redox <dir>`
+(for example `redox .`) roots it at `<dir>` and opens it, focused, beside an
+empty buffer. `:sidebar` toggles it in either style. With `style = "sidebar"`,
+`<leader>e` opens and focuses it, focuses it when it is open, and closes it when
+it already has focus. Reopened while the editor shows the same file, the tree
+comes back on the entry and scroll it was left at. `Ctrl-h` from the leftmost
+split moves into a left sidebar and `Ctrl-l` moves back; for a right sidebar,
+`Ctrl-l` from the rightmost split moves in and `Ctrl-h` moves back. The undo
+tree docks on the other side and works the same way.
+The sidebar and the undo tree are docked panels: they sit beside the editor,
+outside its splits, on the same surface with the same edge. Neither the editor
+nor a panel dims while the other has focus; both dim behind popups and while
+the terminal has focus. The status line sits below the panels and runs the full
+width of the window.
+
+A left sidebar narrows the editor. Git signs and marks sit directly against
+its border, in place of the space that otherwise separates it from the line
+numbers, so the code stays put when they appear. A right sidebar leaves the
+editor its full width and draws over the right side of the code; popups still
+draw above it.
+
+The tree is an editable buffer, like the explorer popup. Each line is one
+entry: two spaces of indentation per level, then its name, with `/` after a
+directory. Edit it with the usual motions and operators, and the tree's guides
+and nesting follow the text as you type. `:w` applies every change in the
+expanded folders:
+
+- change a name to rename the entry;
+- add a line to create a file, or a directory when it ends in `/`;
+- move a line, or change its indentation, to move the entry into another
+  directory (a name that leaves one folder and appears in another moves);
+- delete a line to delete the entry. `:w` lists everything that will be deleted,
+  and any moves made in the same write, and waits for `y`;
+- yank lines and put them elsewhere to copy the entries, contents and all, even
+  if a put line is renamed before `:w`.
+
+A directory's line carries its listed contents: deleting or yanking it takes
+the lines inside, `>>` and `<<` shift them with it, and visual `J` and `K` move
+them along. Lines put with `p` or `P`, or moved with `J` and `K`, are
+reindented to sit where they land: `p` below an expanded directory puts them
+inside it, `P` puts them beside the line below, and a move keeps their depth
+where the tree allows it. Delete a directory's line and put it elsewhere to move
+the directory with everything in it.
+
+If any step fails, the changes already made are rolled back. A `●` after the
+project name marks unsaved edits. `:q` and `:wq` close the sidebar, and `:q`
+refuses while edits are unsaved; `u` undoes them. These keys have tree-specific
+meanings:
+
+| Key | Action |
+| --- | --- |
+| `Enter` | Open the file, or expand or collapse the directory |
+| `-` | Move to the containing directory and collapse it |
+| `o` / `O` | Start a new entry below or above. Below an expanded directory, it starts inside it |
+| `g.` | Show or hide dotfiles for this session |
+| `zz` / `zt` / `zb` | Scroll the cursor line to the middle, top, or bottom of the tree |
+| `:w` | Apply renames, creations, moves, copies, and deletions |
+| `y` | Confirm the deletions listed by `:w` |
+| `Esc` | Return focus to the editor (in normal mode) |
+| `:q` | Close the sidebar |
+
+A directory with unsaved changes inside cannot be collapsed until they are
+written or undone. `:` commands, the finder, `<leader>x`, pin slots, zen, and
+custom command bindings work while the tree has focus. Opening a file returns
+focus to the editor. While it has no unsaved edits, the tree refreshes after
+saves and explorer writes and whenever it regains focus. Changed files and
+folders have their names coloured by Git status, and open files with problems
+show their error or warning count. With `mouse = true`, click a file to open
+it, click a directory to expand or collapse it, scroll the tree with the wheel,
+and drag its edge to resize it.
+
+## Tab bar
+
+```toml
+[tabline]
+enabled = false
+hide_single_buffer = false
+```
+
+| Option | Default | Behaviour |
+| --- | --- | --- |
+| `enabled` | `false` | Show a tab per open file above the editor: pinned tabs first, then the rest in the order the files were opened, unless moved. |
+| `hide_single_buffer` | `false` | Hide the bar until at least two files are open. |
+
+Each tab shows the file name (with enough parent directories to tell apart files
+that share a name), its error or warning count, and `●` when it has unsaved
+changes or `×` otherwise. The active tab is marked with `▎` and its name is
+italic (unless `text_formatting = false`); only its `●` takes the
+`tabline.modified` colour, and inactive tabs keep theirs grey. When the tabs do
+not fit, the bar follows the active tab and shows `‹` or `›`.
+
+Tabs follow the order the files were opened in until you move them. `:tab N`
+switches to the Nth tab, counting from 1. `:tab pin` pins the current tab, or
+unpins it: pinned tabs stay at the start of the bar, with a pin in place of `×`
+(`▪` without icons). With icons, the pin carries its own dot for unsaved
+changes. Clicking the pin asks to unpin the tab, which brings back its `×`.
+Closing a pinned tab with `:bd` or a middle click also asks first. Press `y` to
+go ahead, or any other key to leave the tab as it is. `:bd!` closes it without
+asking.
+
+Pinned tabs are saved with the [project state](#project-state). The next launch
+in that project reopens them, pinned, behind the file you opened. Nothing is
+written until you pin a tab. Closing or unpinning a tab removes it from the
+saved list.
+
+While the bar is enabled, `:bn` and `:bp` move through the tabs in order. Bind
+them to keys if you want shortcuts, for example:
+
+```toml
+[[bind]]
+mode = "normal"
+keys = "]b"
+command = "bn"
+desc = "Next tab"
+
+[[bind]]
+mode = "normal"
+keys = "[b"
+command = "bp"
+desc = "Previous tab"
+```
+
+With `mouse = true`, click a tab to switch to it, and click its `×` or
+middle-click it to close it. Drag a tab to move it; pinned tabs move among
+pinned tabs, and the rest after them. Scroll over the bar, vertically or
+horizontally, to bring other tabs into view without switching; switching tabs
+brings the active tab back. Closing a tab with unsaved changes is refused, as
+with `:bd`. Zen mode hides both the tab bar and the sidebar.
+
 ## Popup sizes
 
 Use `[popups.<name>]` to override the dimensions listed below. Percentage values
@@ -481,7 +663,7 @@ min_height = 16
 | `lsp_marketplace` | `65 × 60`, `52 × 12` | Supports all four size fields. |
 | `perf` | `44 × 34`, `40 × 12` | Supports all four size fields. |
 | `command_line` | `65` wide, minimum `24` | Uses `width_percent` and `min_width`; `stacked_padding` defaults to `0`; its content is always one row high. |
-| `undo_tree` | `32` wide, minimum `32` | Accepts `width_percent` and `min_width`, but currently opens using built-in dimensions. See the resizing note below. |
+| `undo_tree` | `32%` wide, `32` to `56` columns | Accepts `width_percent` and `min_width`, but currently opens using built-in dimensions. See the resizing note below. |
 
 Because `finder`, `diagnostics`, and `code_actions` share one layout style,
 configure only one of those aliases when setting their common dimensions.
@@ -490,10 +672,11 @@ configure only one of those aliases when setting their common dimensions.
 `undo_tree`. `stacked_padding` has no effect outside `command_line`.
 
 The undo tree's opening width currently ignores configured size overrides.
-Resize it by dragging its dividers with `mouse = true`, or use `Ctrl+Left` /
-`Ctrl+Right` for width and `Ctrl+Down` / `Ctrl+Up` for height while the history
-pane has focus. Its resized width is kept when toggled off and on during the
-same editor session; it is not saved to the configuration file.
+Resize it by dragging its edge with `mouse = true`, or use `Ctrl+Left` /
+`Ctrl+Right` while it has focus to move the edge. Dragging the edge narrower
+than 12 columns closes it, as with the sidebar. Its resized width is kept when
+toggled off and on during the same editor session; it is not saved to the
+configuration file. The editor always keeps at least 20 columns beside it.
 
 ## Keybindings
 
@@ -768,6 +951,18 @@ it.
   `diagnostic.information`, `diagnostic.hint`, `diagnostic.error_range`
 - Explorer: `explorer.border`, `explorer.title`, `explorer.file`,
   `explorer.directory`, `explorer.executable`, `explorer.hidden`
+- Sidebar: `sidebar.title`, `sidebar.text`, `sidebar.hidden`, `sidebar.guide`,
+  `sidebar.selected`, `sidebar.current`, `sidebar.border`. The background of
+  `sidebar.text` is the sidebar's surface, and `sidebar.border` colours the
+  line along its inner edge. One cell in the editor's background separates
+  that line from the code, unless git signs or marks fill it. Icons always use `sidebar.text` or
+  `sidebar.hidden`; names of changed files and folders take their `git.*`
+  colour instead. `sidebar.selected` marks the cursor row while the tree has
+  focus, and `sidebar.current` the file shown in the editor. A transparent
+  foreground or background in either keeps the row's own. A visual selection
+  in the tree uses the theme's selection colours.
+- Tab bar: `tabline.fill`, `tabline.active`, `tabline.inactive`,
+  `tabline.indicator`, `tabline.modified`
 - Finder and shared modal lists: `finder.border`, `finder.title`, `finder.text`,
   `finder.prompt`, `finder.query_title`, `finder.dim`, `finder.match_highlight`,
   `finder.selected`, `finder.pinned_bg`, `finder.pinned_marker`,
@@ -778,10 +973,14 @@ it.
 - Undo tree: `undo_tree.title`, `undo_tree.text`, `undo_tree.selected`,
   `undo_tree.selected_indicator`, `undo_tree.node`, `undo_tree.node_label`,
   `undo_tree.redo_marker`, `undo_tree.edge`, `undo_tree.timestamp`,
-  `undo_tree.preview_title`, `undo_tree.preview_label`,
+  `undo_tree.border`, `undo_tree.preview_title`, `undo_tree.preview_label`,
   `undo_tree.preview_text`, `undo_tree.preview_dim`,
   `undo_tree.preview_separator`, `undo_tree.preview_deleted`,
-  `undo_tree.preview_inserted`
+  `undo_tree.preview_inserted`. The background of `undo_tree.text` is the
+  panel's surface, and `undo_tree.border` colours the line along its inner edge
+  and the rule above the preview; by default both match the sidebar's.
+  `undo_tree.edge` colours the history graph's lines. The file name in the
+  header uses `undo_tree.timestamp`.
 
 About logo roles also style the compact dashboard and CLI logos. The
 `dashboard.logo_*` roles control the large dashboard artwork. Finder roles are

@@ -373,6 +373,70 @@ impl Default for ExplorerStyle {
     }
 }
 
+/// The docked project tree. `text.bg` is the sidebar's surface.
+#[derive(Debug, Clone, Copy)]
+pub struct SidebarStyle {
+    pub title: TextStyle,
+    pub text: TextStyle,
+    pub hidden: TextStyle,
+    pub guide: TextStyle,
+    pub selected: TextStyle,
+    pub current: TextStyle,
+    pub border: TextStyle,
+}
+
+impl SidebarStyle {
+    pub fn from_theme(theme: BaseTheme) -> Self {
+        let muted = dim_foreground_color(theme.white, theme.light_gray, 0.5);
+        Self {
+            title: TextStyle::new(muted, theme.black).bold(),
+            text: TextStyle::new(theme.light_gray, theme.black),
+            hidden: TextStyle::new(
+                dim_foreground_color(theme.light_gray, theme.black, 0.4),
+                theme.black,
+            ),
+            guide: TextStyle::new(theme.mid_gray, theme.black),
+            selected: TextStyle::new(theme.white, theme.mid_gray),
+            current: TextStyle::new(theme.white, theme.dark_gray),
+            border: TextStyle::new(theme.mid_gray, theme.black),
+        }
+    }
+}
+
+impl Default for SidebarStyle {
+    fn default() -> Self {
+        Self::from_theme(BaseTheme::default())
+    }
+}
+
+/// The buffer tab bar above the editor.
+#[derive(Debug, Clone, Copy)]
+pub struct TablineStyle {
+    pub fill: TextStyle,
+    pub active: TextStyle,
+    pub inactive: TextStyle,
+    pub indicator: TextStyle,
+    pub modified: TextStyle,
+}
+
+impl TablineStyle {
+    pub fn from_theme(theme: BaseTheme) -> Self {
+        Self {
+            fill: TextStyle::new(theme.light_gray, theme.black),
+            active: TextStyle::new(theme.white, theme.bg).bold().italic(),
+            inactive: TextStyle::new(theme.light_gray, theme.black),
+            indicator: TextStyle::new(theme.purple, theme.bg),
+            modified: TextStyle::new(theme.white, Color::Transparent),
+        }
+    }
+}
+
+impl Default for TablineStyle {
+    fn default() -> Self {
+        Self::from_theme(BaseTheme::default())
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct AboutStyle {
     pub width_percent: u16,
@@ -618,6 +682,8 @@ impl Default for LspMarketplaceStyle {
     }
 }
 
+/// The undo tree panel. `text.bg` is its surface, which matches the
+/// sidebar's by default.
 #[derive(Debug, Clone, Copy)]
 pub struct UndoTreeStyle {
     pub width_percent: u16,
@@ -635,6 +701,7 @@ pub struct UndoTreeStyle {
     pub redo_marker: TextStyle,
     pub edge: TextStyle,
     pub timestamp: TextStyle,
+    pub border: TextStyle,
     pub preview_title: TextStyle,
     pub preview_label: TextStyle,
     pub preview_text: TextStyle,
@@ -646,6 +713,9 @@ pub struct UndoTreeStyle {
 
 impl UndoTreeStyle {
     pub fn from_theme(theme: BaseTheme) -> Self {
+        // The same surface, title, and edge as the sidebar.
+        let surface = theme.black;
+        let muted = dim_foreground_color(theme.white, theme.light_gray, 0.5);
         Self {
             width_percent: 32,
             min_width: 32,
@@ -653,22 +723,23 @@ impl UndoTreeStyle {
             preview_height_percent: 42,
             preview_min_height: 8,
             preview_max_height: 14,
-            title: TextStyle::new(theme.white, theme.bg).bold(),
-            text: TextStyle::new(theme.white, theme.bg),
-            selected: TextStyle::new(theme.white, theme.scope),
-            selected_indicator: TextStyle::new(theme.blue, theme.bg),
-            node: TextStyle::new(theme.light_gray, theme.bg),
-            node_label: TextStyle::new(theme.white, theme.bg),
-            redo_marker: TextStyle::new(theme.purple, theme.bg),
-            edge: TextStyle::new(theme.mid_gray, theme.bg),
-            timestamp: TextStyle::new(theme.light_gray, theme.bg),
-            preview_title: TextStyle::new(theme.white, theme.bg).bold(),
-            preview_label: TextStyle::new(theme.light_gray, theme.bg),
-            preview_text: TextStyle::new(theme.white, theme.bg),
-            preview_dim: TextStyle::new(theme.light_gray, theme.bg),
-            preview_separator: TextStyle::new(theme.light_gray, theme.bg),
-            preview_deleted: TextStyle::new(theme.red, theme.bg),
-            preview_inserted: TextStyle::new(theme.green, theme.bg),
+            title: TextStyle::new(muted, surface).bold(),
+            text: TextStyle::new(theme.light_gray, surface),
+            selected: TextStyle::new(theme.white, theme.mid_gray),
+            selected_indicator: TextStyle::new(theme.blue, surface),
+            node: TextStyle::new(theme.light_gray, surface),
+            node_label: TextStyle::new(theme.white, surface),
+            redo_marker: TextStyle::new(theme.purple, surface),
+            edge: TextStyle::new(theme.mid_gray, surface),
+            timestamp: TextStyle::new(theme.light_gray, surface),
+            border: TextStyle::new(theme.mid_gray, surface),
+            preview_title: TextStyle::new(theme.white, surface).bold(),
+            preview_label: TextStyle::new(theme.light_gray, surface),
+            preview_text: TextStyle::new(theme.white, surface),
+            preview_dim: TextStyle::new(theme.light_gray, surface),
+            preview_separator: TextStyle::new(theme.light_gray, surface),
+            preview_deleted: TextStyle::new(theme.red, surface),
+            preview_inserted: TextStyle::new(theme.green, surface),
         }
     }
 }
@@ -911,6 +982,8 @@ pub struct UiStyle {
     pub which_key: WhichKeyStyle,
     pub diagnostic_inline: DiagnosticInlineStyle,
     pub explorer: ExplorerStyle,
+    pub sidebar: SidebarStyle,
+    pub tabline: TablineStyle,
     pub finder: FinderStyle,
     pub lsp_marketplace: LspMarketplaceStyle,
     pub perf: PerfStyle,
@@ -979,6 +1052,8 @@ impl UiStyle {
             which_key: WhichKeyStyle::from_theme(theme),
             diagnostic_inline: DiagnosticInlineStyle::from_theme(theme),
             explorer: ExplorerStyle::from_theme(theme),
+            sidebar: SidebarStyle::from_theme(theme),
+            tabline: TablineStyle::from_theme(theme),
             finder: FinderStyle::from_theme(theme),
             lsp_marketplace: LspMarketplaceStyle::from_theme(theme),
             perf: PerfStyle::from_theme(theme),
@@ -1238,6 +1313,18 @@ impl UiStyle {
             ("explorer.directory", &mut self.explorer.directory),
             ("explorer.executable", &mut self.explorer.executable),
             ("explorer.hidden", &mut self.explorer.hidden),
+            ("sidebar.title", &mut self.sidebar.title),
+            ("sidebar.text", &mut self.sidebar.text),
+            ("sidebar.hidden", &mut self.sidebar.hidden),
+            ("sidebar.guide", &mut self.sidebar.guide),
+            ("sidebar.selected", &mut self.sidebar.selected),
+            ("sidebar.current", &mut self.sidebar.current),
+            ("sidebar.border", &mut self.sidebar.border),
+            ("tabline.fill", &mut self.tabline.fill),
+            ("tabline.active", &mut self.tabline.active),
+            ("tabline.inactive", &mut self.tabline.inactive),
+            ("tabline.indicator", &mut self.tabline.indicator),
+            ("tabline.modified", &mut self.tabline.modified),
             ("finder.border", &mut self.finder.border),
             ("finder.title", &mut self.finder.title),
             ("finder.text", &mut self.finder.text),
@@ -1273,6 +1360,7 @@ impl UiStyle {
             ("undo_tree.redo_marker", &mut self.undo_tree.redo_marker),
             ("undo_tree.edge", &mut self.undo_tree.edge),
             ("undo_tree.timestamp", &mut self.undo_tree.timestamp),
+            ("undo_tree.border", &mut self.undo_tree.border),
             ("undo_tree.preview_title", &mut self.undo_tree.preview_title),
             ("undo_tree.preview_label", &mut self.undo_tree.preview_label),
             ("undo_tree.preview_text", &mut self.undo_tree.preview_text),

@@ -31,10 +31,7 @@ impl EditorState {
         let text_vh = viewport_height_rows.saturating_sub(STATUS_BAR_HEIGHT_ROWS);
 
         if is_buffer_editing_action(&action) {
-            if self
-                .undo_tree_surface_role(self.session.active_id())
-                .is_some()
-            {
+            if self.is_undo_tree_buffer(self.session.active_id()) {
                 self.mode = EditorMode::Normal;
                 self.input.reset_prefixes();
                 return;
@@ -474,6 +471,10 @@ impl EditorState {
                 self.command_toggle_undo_tree();
             }
             InputAction::SurfaceOpenSelected => {
+                if self.sidebar_buffer_is_active() {
+                    self.sidebar_activate_line();
+                    return ControlFlow::Break(());
+                }
                 if self.undo_tree_is_active() {
                     self.undo_tree_open_selected(viewport_width_cells, text_vh);
                     return ControlFlow::Break(());
@@ -482,7 +483,16 @@ impl EditorState {
                 self.transient_origin_dir = None;
                 self.surface_open_selected();
             }
+            InputAction::SurfaceGoParent if self.sidebar_buffer_is_active() => {
+                self.sidebar_go_parent();
+            }
             InputAction::SurfaceGoParent => self.surface_go_parent(),
+            InputAction::ConfirmExplorerDelete if self.tab_prompt_is_pending() => {
+                self.confirm_tab_prompt();
+            }
+            InputAction::ConfirmExplorerDelete if self.sidebar_delete_confirmation_is_pending() => {
+                self.write_sidebar_tree(true);
+            }
             InputAction::ConfirmExplorerDelete => {
                 self.confirm_pending_explorer_delete();
             }

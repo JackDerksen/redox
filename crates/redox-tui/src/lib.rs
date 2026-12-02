@@ -8,6 +8,7 @@ mod indentation;
 mod input;
 mod launch;
 mod mode;
+mod project;
 mod storage;
 mod terminal;
 #[cfg(test)]
@@ -59,6 +60,8 @@ pub fn run() -> anyhow::Result<()> {
     state.configure_animations(config.animations);
     state.icons_enabled = config.icons_enabled;
     state.save = config.save;
+    state.configure_explorer(config.explorer);
+    state.tabline = config.tabline;
     state.configure(
         input,
         config.undo_tree_history_size,
@@ -67,11 +70,26 @@ pub fn run() -> anyhow::Result<()> {
         Duration::from_millis(config.which_key.delay_ms),
     );
     state.configure_command_completions(config.theme_names());
+    let project_start = launch_explorer_dir
+        .clone()
+        .unwrap_or_else(|| state.session.launch_dir().to_path_buf());
+    let project_start = std::fs::canonicalize(&project_start).unwrap_or(project_start);
+    state.attach_project(project::Project::locate(&project_start));
+    let sidebar_layout = config.explorer.style == config::ExplorerLayout::Sidebar;
     if let Some(dir_path) = launch_explorer_dir {
-        state.open_explorer_at_path(dir_path)?;
+        if sidebar_layout {
+            // The tree opens beside an empty buffer, ready to pick a file.
+            state.set_sidebar_root(dir_path);
+            state.open_sidebar(true);
+        } else {
+            state.open_explorer_at_path(dir_path)?;
+        }
     }
     if launch_empty {
         state.open_dashboard();
+    }
+    if sidebar_layout && config.explorer.sidebar_open_on_start && !state.sidebar_is_visible() {
+        state.open_sidebar(false);
     }
     if let Err(error) = logging_result {
         state.set_status(format!("could not enable logging: {error}"));
@@ -102,6 +120,6 @@ pub fn run() -> anyhow::Result<()> {
         }
     }
     state.log_event("session_end", serde_json::Value::Null);
-    state.save_previous_session(&storage::session_path(state.session.launch_dir()))?;
+    state.save_previous_session(&state.previous_session_path())?;
     Ok(())
 }

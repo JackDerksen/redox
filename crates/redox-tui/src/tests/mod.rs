@@ -1,4 +1,8 @@
+mod chrome;
 mod mouse;
+mod sidebar;
+mod support;
+mod undo_tree;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;

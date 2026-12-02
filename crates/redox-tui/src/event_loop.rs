@@ -49,6 +49,12 @@ pub(crate) fn handle_editor_event(
     if state.handle_pane_resize_mouse(&event) {
         return !state.should_quit;
     }
+    if !state.has_substitute_confirmation() && state.handle_chrome_mouse(&event) {
+        if let Some(key) = state.mouse.pending_key.take() {
+            return handle_editor_event(state, clipboard, key);
+        }
+        return !state.should_quit;
+    }
     if let Event::KeyWithModifiers(key) = &event
         && key.mods == minui::KeyModifiers::ctrl()
     {
@@ -106,6 +112,8 @@ pub(crate) fn handle_editor_event(
     }
     state.begin_log_input(&event);
     let keep_running = handle_editor_event_inner(state, clipboard, event);
+    state.sync_sidebar();
+    state.sync_undo_tree();
     state.finish_log_input();
     keep_running
 }
@@ -121,6 +129,44 @@ pub(crate) fn handle_editor_event_inner(
         }
         return !state.should_quit;
     }
+    // Terminals with enhanced keyboard reporting send `y` as a key with
+    // modifiers, so compare the key itself rather than the event's form.
+    if state.tab_prompt_is_pending()
+        && !crate::input::is_mouse_event(&event)
+        && !matches!(event, Event::Resize { .. } | Event::Frame | Event::CapsLock)
+        && crate::input::macro_key_label(&event) != "y"
+    {
+        // Only `y` closes a pinned tab; any other key keeps it.
+        state.cancel_tab_prompt();
+    }
+    if state.sidebar_takes_event(&event) {
+        // Keys edit the tree's own buffer, which is active only while they run.
+        let entered = state.enter_sidebar_buffer();
+        let keep_running = if state.handle_sidebar_key(&event) {
+            state.log_event("sidebar_input", serde_json::Value::Null);
+            !state.should_quit
+        } else {
+            handle_editor_key(state, clipboard, event)
+        };
+        state.leave_sidebar_buffer(entered);
+        return keep_running;
+    }
+    if state.undo_tree_takes_event(&event) {
+        // Keys move through the tree's own buffer, active only while they run.
+        let entered = state.enter_undo_tree_buffer();
+        let keep_running = handle_editor_key(state, clipboard, event);
+        state.leave_undo_tree_buffer(entered);
+        return keep_running;
+    }
+    handle_editor_key(state, clipboard, event)
+}
+
+/// Handles a key for whichever buffer is active.
+fn handle_editor_key(
+    state: &mut EditorState,
+    clipboard: &mut Option<Clipboard>,
+    event: Event,
+) -> bool {
     if state.handle_dashboard_event(&event) {
         state.log_event("dashboard_input", serde_json::Value::Null);
         return !state.should_quit;
@@ -318,6 +364,8 @@ pub(crate) fn reload_runtime_config(
         state.configure_animations(candidate.animations);
         state.icons_enabled = candidate.icons_enabled;
         state.save = candidate.save;
+        state.configure_explorer(candidate.explorer);
+        state.tabline = candidate.tabline;
         *active_config = candidate;
         *style = candidate_style;
         *active_theme = candidate_theme;

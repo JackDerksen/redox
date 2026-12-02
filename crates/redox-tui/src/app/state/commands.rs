@@ -205,6 +205,27 @@ const COMMANDS: &[CommandDefinition] = &[
         run: |state, _| state.command_open_explorer(),
     },
     CommandDefinition {
+        names: &["tab"],
+        editor_context: |_, _| false,
+        run: |state, argument| state.command_tab(argument),
+    },
+    CommandDefinition {
+        names: &["tab pin"],
+        editor_context: |_, _| false,
+        run: |state, _| state.command_toggle_tab_pin(),
+    },
+    CommandDefinition {
+        names: &["sidebar"],
+        editor_context: |_, _| true,
+        run: |state, argument| {
+            if argument.is_empty() {
+                state.command_toggle_sidebar();
+            } else {
+                state.set_status("usage: sidebar");
+            }
+        },
+    },
+    CommandDefinition {
         names: &["ls"],
         editor_context: |_, _| false,
         run: |state, _| state.command_list_buffers(),
@@ -300,15 +321,30 @@ const COMMANDS: &[CommandDefinition] = &[
     },
     CommandDefinition {
         names: &["w"],
-        editor_context: |state, _| state.active_buffer_is_surface() && !state.explorer_is_active(),
+        editor_context: |state, _| {
+            state.active_buffer_is_surface()
+                && !state.explorer_is_active()
+                && !state.sidebar_buffer_is_active()
+        },
         run: |state, argument| {
             state.write_current_file(argument);
         },
     },
     CommandDefinition {
         names: &["wq"],
-        editor_context: |state, _| state.active_buffer_is_surface() && !state.explorer_is_active(),
+        editor_context: |state, _| {
+            state.active_buffer_is_surface()
+                && !state.explorer_is_active()
+                && !state.sidebar_buffer_is_active()
+        },
         run: |state, argument| {
+            if state.sidebar_buffer_is_active() {
+                // Like `:q`, this closes the sidebar rather than Redox.
+                if state.write_current_file(argument) {
+                    state.leave_sidebar_surface(true);
+                }
+                return;
+            }
             if state.write_current_file(argument) {
                 if state.has_unsaved_changes() {
                     state.set_status(state.unsaved_changes_message());
@@ -861,7 +897,7 @@ impl EditorState {
         }
     }
 
-    fn finish_buffer_switch(&mut self, id: BufferId) {
+    pub(super) fn finish_buffer_switch(&mut self, id: BufferId) {
         self.transient_origin_buffer_id = None;
         self.transient_origin_dir = None;
         if self
@@ -877,7 +913,7 @@ impl EditorState {
         self.request_redraw();
     }
 
-    fn command_buffer(&mut self, argument: &str) {
+    pub(super) fn command_buffer(&mut self, argument: &str) {
         match self.resolve_buffer(argument) {
             Ok(id) => {
                 self.sync_active_pane_view();
@@ -888,7 +924,7 @@ impl EditorState {
         }
     }
 
-    fn command_delete_buffer(&mut self, argument: &str, force: bool) {
+    pub(super) fn command_delete_buffer(&mut self, argument: &str, force: bool) {
         let id = match self.resolve_buffer(argument) {
             Ok(id) => id,
             Err(error) => {
@@ -900,6 +936,10 @@ impl EditorState {
             self.set_status("buffer has unsaved changes; write it or use :bd! to discard them");
             return;
         }
+        if self.tab_is_pinned(id) && !force {
+            self.request_tab_close(id);
+            return;
+        }
         if argument.is_empty() && self.active_buffer_is_surface() {
             self.close_active_surface_buffer_without_quit();
             return;
@@ -909,14 +949,6 @@ impl EditorState {
             return;
         }
         let focused = self.active_pane;
-        if self
-            .undo_tree
-            .as_ref()
-            .is_some_and(|tree| tree.source_buffer_id == id)
-            && let Some(tree) = self.undo_tree.clone()
-        {
-            self.close_undo_tree_panel(tree);
-        }
         if self
             .dashboard
             .as_ref()
@@ -953,6 +985,7 @@ impl EditorState {
         }
         let _ = self.activate_pane(focused);
         if self.session.close_buffer(id) {
+            self.forget_closed_tab(id);
             self.close_lsp_document(id);
             self.views.remove(&id);
             self.undo_history_load_attempted.remove(&id);
@@ -963,6 +996,9 @@ impl EditorState {
     }
 
     pub(super) fn command_buffer_cycle_next(&mut self) {
+        if self.cycle_tab(true) {
+            return;
+        }
         let count = self.session.summaries().len();
         if count <= 1 {
             self.set_status("only one buffer");
@@ -976,6 +1012,9 @@ impl EditorState {
     }
 
     pub(super) fn command_buffer_cycle_prev(&mut self) {
+        if self.cycle_tab(false) {
+            return;
+        }
         let count = self.session.summaries().len();
         if count <= 1 {
             self.set_status("only one buffer");
@@ -1118,6 +1157,13 @@ impl EditorState {
 
     pub(super) fn write_current_file(&mut self, path_arg: &str) -> bool {
         self.save_confirmation = None;
+        if self.sidebar_buffer_is_active() {
+            if !path_arg.is_empty() {
+                self.set_status("sidebar writes do not accept a file name");
+                return false;
+            }
+            return self.write_sidebar_tree(false);
+        }
         if self.explorer_is_active() {
             if !path_arg.is_empty() {
                 self.set_status("explorer writes do not accept a file name");
@@ -1348,6 +1394,9 @@ impl EditorState {
             .collect();
 
         if dirty.is_empty() {
+            if self.sidebar_buffer_is_dirty() {
+                return "unsaved changes in the sidebar".to_string();
+            }
             return "unsaved changes".to_string();
         }
 
