@@ -107,6 +107,7 @@ line.
 | `:tab close [number]` | Close the current tab, or the one at that position, as `:bd` would. `:tab close!` also closes pinned tabs without asking and discards unsaved changes. |
 | `:tab pin` | Pin the current tab to the start of the tab bar, or unpin it. Pins are saved with the project and reopen with it. Closing a pinned tab asks for `y` first; `:bd!` closes it without asking. |
 | `:sidebar` | Toggle the sidebar file tree. |
+| `:todos` / `:todo` | Open the todo list for the project. |
 | `:enew` / `:ene` | Open a new unnamed buffer in the current pane, keeping the previous buffer and its unsaved edits. |
 | `:ls` | List one row per buffer: `>` marks the current buffer, `[1,2]` lists its panes, `[hidden]` marks a hidden buffer, `+` marks unsaved edits, and `!` marks changes on disk. A fullscreen icon (or `^`) marks the zoomed pane; the other panes are minimised. File-type icons appear when icons are enabled. |
 | `:delm {marks}` / `:delmarks {marks}` | Delete the current buffer's named marks, given as letters and ranges, e.g. `:delm a c-e`. `:delm!` deletes all of them. |
@@ -257,6 +258,7 @@ are not supported, at least not yet.
 | `<space>z` | Toggle zen mode, with a centred viewport and syntax colour in the current scope. |
 | `<space>u` | Open and focus the undo tree panel, focus it, or close it when it has focus. |
 | `<space>x` | Toggle the diagnostics list for the current file. |
+| `<space>t` | Toggle the todo list for the project. |
 | `<space>ca` | Show quick fixes for the diagnostic under the cursor. |
 | `gd` | Go to symbol definition using the active LSP. |
 | `ctrl+shift+k` | Request LSP completions in insert mode. |
@@ -298,6 +300,42 @@ Finder controls:
 | `Escape` / `ctrl+c` | Close the finder. |
 
 Each project has its own pinboard, saved in its `.redox/pinboard.json`.
+
+### Todo comments
+
+Comments that start a note with a capitalised keyword and a colon are
+highlighted, with the keyword drawn as a badge in its kind's colour:
+
+| Kind | Keywords |
+| ---- | -------- |
+| FIX | `FIX`, `FIXME`, `BUG`, `FIXIT`, `ISSUE` |
+| TODO | `TODO` |
+| HACK | `HACK` |
+| WARN | `WARN`, `WARNING`, `XXX` |
+| PERF | `PERF`, `PERFORMANCE`, `OPTIM`, `OPTIMIZE` |
+| NOTE | `NOTE`, `INFO` |
+| TEST | `TEST`, `TESTING`, `PASSED`, `FAILED` |
+
+An author or ticket can follow the keyword: `// TODO(jack): ...`. Only
+keywords inside comments count, so `"TODO:"` in a string or in prose is left
+alone. Files without a grammar fall back to `//`, `#`, `--`, `;` and `/* */`
+comments.
+
+`<space>t` or `:todos` lists every todo comment in the project (the directory
+holding `.redox`, else the git work tree, else the launch directory), grouped by
+file. The search skips files ignored by git and hidden files, and reads unsaved
+buffers as they are. A preview shows the selected todo in context when the
+window is wide enough.
+
+Todo list controls:
+
+| Keys | Behaviour |
+| ---- | --------- |
+| Type text | Filter by keyword, message, or path. Every word must match. |
+| `Tab` / `shift+Tab` | Show only the next / previous kind, or every kind. |
+| `Up` / `Down` or `ctrl+p` / `ctrl+n` | Move through todos. |
+| `Enter` | Open the file at the selected todo. |
+| `Escape` / `ctrl+c` / `ctrl+t` | Close the todo list. |
 
 Pinboard controls:
 

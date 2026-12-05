@@ -60,6 +60,7 @@ pub enum InputAction {
     ToggleZen,
     OpenFinder,
     ToggleDiagnosticsList,
+    ToggleTodoList,
     TriggerCodeActions,
     GotoDefinition,
     TriggerSymbolInfo,
@@ -191,6 +192,16 @@ pub enum InputAction {
     FinderEnter,
     FinderCancel,
     FinderBeginPin,
+    TodoListChar(char),
+    TodoListBackspace,
+    TodoListMoveLeft,
+    TodoListMoveRight,
+    TodoListMoveNext,
+    TodoListMovePrev,
+    TodoListNextKind,
+    TodoListPrevKind,
+    TodoListOpenSelected,
+    TodoListCancel,
     PinSelectorMoveNext,
     PinSelectorMovePrev,
     PinSelectorOpenSelected,
@@ -287,6 +298,7 @@ enum SequenceAction {
     ToggleZen,
     OpenFinder,
     ToggleDiagnosticsList,
+    ToggleTodoList,
     TriggerCodeActions,
     GotoDefinition,
     YankSelectionSystem,
@@ -348,6 +360,11 @@ const COMMON_SEQUENCE_BINDINGS: &[SequenceBinding] = &[
         sequence: "  ",
         fallback: PrefixFallback::Consume,
         action: Some(SequenceAction::OpenFinder),
+    },
+    SequenceBinding {
+        sequence: " t",
+        fallback: PrefixFallback::Consume,
+        action: Some(SequenceAction::ToggleTodoList),
     },
     SequenceBinding {
         sequence: "g",
@@ -1547,6 +1564,7 @@ fn sequence_action_description(binding: &SequenceBinding) -> &'static str {
         Some(SequenceAction::ToggleZen) => "Toggle zen mode",
         Some(SequenceAction::OpenFinder) => "Find files",
         Some(SequenceAction::ToggleDiagnosticsList) => "Toggle diagnostics",
+        Some(SequenceAction::ToggleTodoList) => "Todo comments",
         Some(SequenceAction::TriggerCodeActions) => "Code actions",
         Some(SequenceAction::GotoDefinition) => "Go to definition",
         Some(SequenceAction::YankSelectionSystem) => "Yank to system clipboard",
@@ -2054,6 +2072,7 @@ fn modal_char_action(
                 | EditorMode::PinSelect
                 | EditorMode::LspMarketplace
                 | EditorMode::DiagnosticsList
+                | EditorMode::TodoList
                 | EditorMode::CodeActions
                 | EditorMode::SymbolInfo => InputAction::None,
             }
@@ -2072,6 +2091,7 @@ fn modal_char_action(
                 | EditorMode::PinSelect
                 | EditorMode::LspMarketplace
                 | EditorMode::DiagnosticsList
+                | EditorMode::TodoList
                 | EditorMode::CodeActions
                 | EditorMode::SymbolInfo => InputAction::None,
             }
@@ -2765,6 +2785,7 @@ fn sequence_bindings_for_mode(mode: EditorMode) -> impl Iterator<Item = &'static
         | EditorMode::PinSelect
         | EditorMode::LspMarketplace
         | EditorMode::DiagnosticsList
+        | EditorMode::TodoList
         | EditorMode::CodeActions
         | EditorMode::SymbolInfo => [].iter(),
     })
@@ -2992,6 +3013,7 @@ fn mode_from_name(name: &str) -> Option<EditorMode> {
         "pin_select" => Some(EditorMode::PinSelect),
         "lsp_marketplace" => Some(EditorMode::LspMarketplace),
         "diagnostics" => Some(EditorMode::DiagnosticsList),
+        "todos" => Some(EditorMode::TodoList),
         "code_actions" => Some(EditorMode::CodeActions),
         "symbol_info" => Some(EditorMode::SymbolInfo),
         "visual" => Some(EditorMode::Visual),
@@ -3008,6 +3030,7 @@ fn configured_action(name: &str) -> anyhow::Result<(InputAction, &'static str)> 
         "toggle_zen" => InputAction::ToggleZen,
         "open_finder" => InputAction::OpenFinder,
         "toggle_diagnostics" => InputAction::ToggleDiagnosticsList,
+        "toggle_todos" => InputAction::ToggleTodoList,
         "code_actions" => InputAction::TriggerCodeActions,
         "goto_definition" => InputAction::GotoDefinition,
         "symbol_info" => InputAction::TriggerSymbolInfo,
@@ -3113,6 +3136,11 @@ fn configured_action(name: &str) -> anyhow::Result<(InputAction, &'static str)> 
         "diagnostic_next" => InputAction::DiagnosticsListMoveNext,
         "diagnostic_previous" => InputAction::DiagnosticsListMovePrev,
         "diagnostic_open" => InputAction::DiagnosticsListOpenSelected,
+        "todo_next" => InputAction::TodoListMoveNext,
+        "todo_previous" => InputAction::TodoListMovePrev,
+        "todo_open" => InputAction::TodoListOpenSelected,
+        "todo_next_kind" => InputAction::TodoListNextKind,
+        "todo_previous_kind" => InputAction::TodoListPrevKind,
         "code_action_next" => InputAction::CodeActionsMoveNext,
         "code_action_previous" => InputAction::CodeActionsMovePrev,
         "code_action_apply" => InputAction::CodeActionsApplySelected,
@@ -3133,6 +3161,7 @@ fn input_action_description(action: &InputAction) -> &'static str {
         InputAction::ToggleZen => "Toggle zen mode",
         InputAction::OpenFinder => "Find files",
         InputAction::ToggleDiagnosticsList => "Toggle diagnostics",
+        InputAction::ToggleTodoList => "Todo comments",
         InputAction::TriggerCodeActions => "Code actions",
         InputAction::GotoDefinition => "Go to definition",
         InputAction::TriggerSymbolInfo => "Symbol information",
@@ -3196,6 +3225,11 @@ fn input_action_description(action: &InputAction) -> &'static str {
         InputAction::DiagnosticsListMoveNext => "Next diagnostic",
         InputAction::DiagnosticsListMovePrev => "Previous diagnostic",
         InputAction::DiagnosticsListOpenSelected => "Open diagnostic",
+        InputAction::TodoListMoveNext => "Next todo",
+        InputAction::TodoListMovePrev => "Previous todo",
+        InputAction::TodoListOpenSelected => "Open todo",
+        InputAction::TodoListNextKind => "Next todo kind",
+        InputAction::TodoListPrevKind => "Previous todo kind",
         InputAction::CodeActionsMoveNext => "Next code action",
         InputAction::CodeActionsMovePrev => "Previous code action",
         InputAction::CodeActionsApplySelected => "Apply code action",
@@ -3258,6 +3292,10 @@ fn sequence_binding_action(state: &mut InputState, binding: &SequenceBinding) ->
         Some(SequenceAction::ToggleDiagnosticsList) => {
             state.reset_prefixes();
             InputAction::ToggleDiagnosticsList
+        }
+        Some(SequenceAction::ToggleTodoList) => {
+            state.reset_prefixes();
+            InputAction::ToggleTodoList
         }
         Some(SequenceAction::TriggerCodeActions) => {
             state.reset_prefixes();
@@ -3331,7 +3369,7 @@ fn map_key_with_state(
 
     if matches!(
         mode,
-        EditorMode::Command | EditorMode::Search | EditorMode::Finder
+        EditorMode::Command | EditorMode::Search | EditorMode::Finder | EditorMode::TodoList
     ) && ctrl_key(mods, key, 'v')
     {
         state.reset_prefixes();
@@ -3530,6 +3568,35 @@ fn map_key_with_state(
                 KeyKind::Up if unmodified(mods) => InputAction::FinderMovePrev,
                 KeyKind::Down if unmodified(mods) => InputAction::FinderMoveNext,
                 KeyKind::Char(c) if text_mods(mods) => InputAction::FinderChar(c),
+                _ => InputAction::None,
+            };
+        }
+
+        EditorMode::TodoList => {
+            if ctrl_key(mods, key, 'c') || ctrl_key(mods, key, 't') {
+                state.reset_prefixes();
+                return InputAction::TodoListCancel;
+            }
+            if ctrl_key(mods, key, 'n') {
+                state.reset_prefixes();
+                return InputAction::TodoListMoveNext;
+            }
+            if ctrl_key(mods, key, 'p') {
+                state.reset_prefixes();
+                return InputAction::TodoListMovePrev;
+            }
+
+            return match key {
+                KeyKind::Escape if unmodified(mods) => InputAction::TodoListCancel,
+                KeyKind::Backspace if unmodified(mods) => InputAction::TodoListBackspace,
+                KeyKind::Enter if unmodified(mods) => InputAction::TodoListOpenSelected,
+                KeyKind::Left if unmodified(mods) => InputAction::TodoListMoveLeft,
+                KeyKind::Right if unmodified(mods) => InputAction::TodoListMoveRight,
+                KeyKind::Up if unmodified(mods) => InputAction::TodoListMovePrev,
+                KeyKind::Down if unmodified(mods) => InputAction::TodoListMoveNext,
+                KeyKind::Tab if unmodified(mods) => InputAction::TodoListNextKind,
+                KeyKind::Tab if mods == KeyModifiers::shift() => InputAction::TodoListPrevKind,
+                KeyKind::Char(c) if text_mods(mods) => InputAction::TodoListChar(c),
                 _ => InputAction::None,
             };
         }
@@ -3784,6 +3851,7 @@ fn map_key_with_state(
             | EditorMode::PinSelect
             | EditorMode::LspMarketplace
             | EditorMode::DiagnosticsList
+            | EditorMode::TodoList
             | EditorMode::CodeActions
             | EditorMode::SymbolInfo => InputAction::None,
         };

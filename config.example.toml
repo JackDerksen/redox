@@ -214,6 +214,13 @@ operator = "#90a0b5"
 punctuation_delimiter = "#cdcdcd"
 punctuation_bracket = "#cdcdcd"
 punctuation_special = "#b4d4cf"
+todo_fix = "#d8647e"
+todo_todo = "#aeaed1"
+todo_hack = "#e8b589"
+todo_warn = "#f3be7c"
+todo_perf = "#bb9dbd"
+todo_note = "#6e94b2"
+todo_test = "#9bb4bc"
 
 [themes.vague.ui]
 "zen.margin" = "#111112"

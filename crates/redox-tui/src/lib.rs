@@ -13,6 +13,7 @@ mod storage;
 mod terminal;
 #[cfg(test)]
 mod tests;
+mod todo;
 mod ui;
 mod view;
 

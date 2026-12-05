@@ -488,6 +488,7 @@ pub(crate) fn draw_editor_overlays(
             crate::app::EditorMode::Command
                 | crate::app::EditorMode::Search
                 | crate::app::EditorMode::Finder
+                | crate::app::EditorMode::TodoList
                 | crate::app::EditorMode::PinSelect
         ) {
         let layout = perf_popup_layout(vw, vh, style);
@@ -510,6 +511,9 @@ pub(crate) fn draw_editor_overlays(
         state.mouse.popups.extend(mouse);
     } else if let Some(popup) = state.finder_popup() {
         let mouse = draw_finder_popup(&popup, style, window)?;
+        state.mouse.popups.push(mouse);
+    } else if let Some(popup) = state.todo_popup() {
+        let mouse = crate::ui::widgets::draw_todo_popup(&popup, style, window)?;
         state.mouse.popups.push(mouse);
     } else if let Some(popup) = state.pin_selector_popup() {
         let mouse = draw_pin_selector_popup(&popup, style, window)?;

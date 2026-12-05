@@ -16,6 +16,7 @@ pub(crate) mod sidebar;
 pub mod status_bar;
 pub(crate) mod tabline;
 pub mod toast;
+pub(crate) mod todos;
 pub mod undo_tree;
 pub mod which_key;
 
@@ -33,4 +34,5 @@ pub(crate) use pane::draw_pane_split_lines;
 pub(crate) use perf::{draw_perf_popup_view, perf_popup_layout};
 pub(crate) use status_bar::build_editor_status_bar;
 pub(crate) use toast::draw_status_toast;
+pub(crate) use todos::draw_todo_popup;
 pub(crate) use which_key::draw_which_key_popup;

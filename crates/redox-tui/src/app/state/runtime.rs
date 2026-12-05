@@ -75,6 +75,7 @@ impl EditorState {
         self.poll_analysis_results();
         self.poll_lsp();
         self.poll_finder_results();
+        self.poll_todo_scan();
         self.poll_external_file_changes(now);
         self.expire_status_message(now);
         if self

@@ -52,6 +52,7 @@ pub use lsp::{
     LspEntryStatusKind, LspMarketplacePopup, SymbolInfoBlock, SymbolInfoDisplayKind,
     SymbolInfoDisplayLine, SymbolInfoKind, SymbolInfoPopup,
 };
+pub use todos::{TodoItem, TodoPopup, TodoPopupRow, TodoPreview};
 mod perf;
 pub use perf::{FramePerfSample, FramePerfStats, PerfPopup};
 mod actions;
@@ -62,6 +63,7 @@ mod replay;
 mod search;
 pub(crate) mod substitute;
 mod surface;
+mod todos;
 mod undo_tree;
 mod updates;
 use crate::ui::widgets::panel::PanelSide;
@@ -396,6 +398,8 @@ pub struct EditorState {
     /// Set by dragging the undo tree's edge, and kept for the session.
     undo_tree_width: Option<u16>,
     finder: Option<FinderState>,
+    todo_list: Option<todos::TodoListState>,
+    todo_index: todos::TodoIndex,
     finder_index_worker: Option<FinderIndexWorker>,
     finder_index_files: Vec<finder::FinderFileCandidate>,
     finder_index_cache: HashMap<PathBuf, Vec<finder::FinderFileCandidate>>,
@@ -497,6 +501,8 @@ impl EditorState {
             undo_tree: None,
             undo_tree_width: None,
             finder: None,
+            todo_list: None,
+            todo_index: todos::TodoIndex::default(),
             finder_index_worker: None,
             finder_index_files: Vec::new(),
             finder_index_cache: HashMap::new(),
@@ -1562,7 +1568,8 @@ impl EditorState {
             EditorMode::Finder
             | EditorMode::PinSelect
             | EditorMode::LspMarketplace
-            | EditorMode::DiagnosticsList => EditorMode::Normal,
+            | EditorMode::DiagnosticsList
+            | EditorMode::TodoList => EditorMode::Normal,
             EditorMode::CodeActions | EditorMode::SymbolInfo => self
                 .lsp_statusline_return_mode()
                 .unwrap_or(EditorMode::Normal),
@@ -1579,6 +1586,8 @@ impl EditorState {
             Some("finder")
         } else if self.pin_selector_popup().is_some() {
             Some("pinboard")
+        } else if self.todo_popup().is_some() {
+            Some("todos")
         } else if self.code_actions_popup().is_some() {
             Some("actions")
         } else if self.diagnostics_popup().is_some() {
@@ -1621,7 +1630,10 @@ impl EditorState {
             | EditorMode::Finder
             | EditorMode::PinSelect
             | EditorMode::LspMarketplace => return None,
-            EditorMode::DiagnosticsList | EditorMode::CodeActions | EditorMode::SymbolInfo => {
+            EditorMode::DiagnosticsList
+            | EditorMode::TodoList
+            | EditorMode::CodeActions
+            | EditorMode::SymbolInfo => {
                 return None;
             }
         };

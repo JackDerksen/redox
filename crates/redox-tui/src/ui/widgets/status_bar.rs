@@ -683,6 +683,7 @@ fn status_bar_mode_presentation(
         EditorMode::Search => ("SEARCH", style.status_line.mode_command),
         EditorMode::Finder => ("FINDER", style.status_line.mode_command),
         EditorMode::PinSelect => ("PINBOARD", style.status_line.mode_command),
+        EditorMode::TodoList => ("TODOS", style.status_line.mode_command),
         EditorMode::LspMarketplace | EditorMode::DiagnosticsList => {
             ("NORMAL", style.status_line.mode_normal)
         }

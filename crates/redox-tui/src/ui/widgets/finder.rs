@@ -22,7 +22,7 @@ use crate::ui::widgets::status_bar::{
     STATUS_MODULE_EDGE_LEFT, STATUS_MODULE_EDGE_RIGHT, STATUS_MODULE_SEPARATOR, scroll_minimap_cell,
 };
 
-const PREVIEW_THRESHOLD_COLS: u16 = 130;
+pub(crate) const PREVIEW_THRESHOLD_COLS: u16 = 130;
 const QUERY_TITLE: &str = "Finder";
 const PREVIEW_TITLE: &str = "File Preview";
 const PIN_SELECTOR_TITLE: &str = "Pinboard";
@@ -35,18 +35,18 @@ const ENTRY_LABEL_COL: u16 = 3;
 const QUERY_MIN_WIDTH: u16 = 5;
 const PIN_SELECTOR_HORIZONTAL_PADDING: u16 = 2;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FinderFrameLayout {
-    x: u16,
-    y: u16,
-    inner_w: u16,
-    inner_h: u16,
+pub(crate) struct FinderFrameLayout {
+    pub(crate) x: u16,
+    pub(crate) y: u16,
+    pub(crate) inner_w: u16,
+    pub(crate) inner_h: u16,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FinderPopupLayout {
-    results: FinderFrameLayout,
-    query: FinderFrameLayout,
-    preview: Option<FinderFrameLayout>,
+pub(crate) struct FinderPopupLayout {
+    pub(crate) results: FinderFrameLayout,
+    pub(crate) query: FinderFrameLayout,
+    pub(crate) preview: Option<FinderFrameLayout>,
 }
 
 struct HighlightedText<'a> {
@@ -200,7 +200,7 @@ pub(crate) fn draw_finder_popup(
     Ok(mouse)
 }
 
-fn compute_finder_popup_layout(
+pub(crate) fn compute_finder_popup_layout(
     term_w: u16,
     term_h: u16,
     combined_inner_w: u16,
@@ -744,7 +744,7 @@ fn draw_highlighted_text(
     Ok(())
 }
 
-fn finder_input_view(text: &str, cursor: usize, max_cells: usize) -> String {
+pub(crate) fn finder_input_view(text: &str, cursor: usize, max_cells: usize) -> String {
     if text_width(text) <= max_cells {
         return clip_text_to_cells(text, max_cells);
     }
@@ -763,7 +763,7 @@ fn finder_input_view(text: &str, cursor: usize, max_cells: usize) -> String {
     format!("{visible_left}{visible_right}")
 }
 
-fn finder_input_cursor_offset(text: &str, cursor: usize, max_cells: usize) -> usize {
+pub(crate) fn finder_input_cursor_offset(text: &str, cursor: usize, max_cells: usize) -> usize {
     if max_cells == 0 || text.is_empty() {
         return 0;
     }
