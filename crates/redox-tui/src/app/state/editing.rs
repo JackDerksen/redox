@@ -749,7 +749,8 @@ impl EditorState {
             | EditorMode::LspMarketplace
             | EditorMode::CodeActions
             | EditorMode::SymbolInfo
-            | EditorMode::DiagnosticsList => {}
+            | EditorMode::DiagnosticsList
+            | EditorMode::TodoList => {}
         }
     }
 
@@ -778,7 +779,8 @@ impl EditorState {
             | EditorMode::LspMarketplace
             | EditorMode::CodeActions
             | EditorMode::SymbolInfo
-            | EditorMode::DiagnosticsList => {}
+            | EditorMode::DiagnosticsList
+            | EditorMode::TodoList => {}
         }
     }
 

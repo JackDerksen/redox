@@ -23,9 +23,10 @@ use self::languages::{
 };
 use super::style::{SyntaxRole, UiStyle};
 use crate::SOFT_TAB_WIDTH;
+use crate::todo::{TodoMatch, find_todo};
 use crate::ui::helpers::apply_color_column;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SyntaxLanguage {
     C,
     Cpp,
@@ -44,6 +45,14 @@ pub enum SyntaxLanguage {
     Tsx,
     Yaml,
     Zig,
+}
+
+/// Todo badges outrank every capture, including those inside doc comments.
+const TODO_PRIORITY: u16 = 200;
+
+/// A badge's hidden colon sits on top of the badge itself.
+fn todo_priority(role: SyntaxRole) -> u16 {
+    TODO_PRIORITY + u16::from(matches!(role, SyntaxRole::TodoColon(_)))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -383,6 +392,7 @@ impl QuerySyntaxEngine {
         if self.language == SyntaxLanguage::Markdown {
             collect_markdown_highlight_tokens(source, &line_starts, &mut tokens);
         }
+        collect_todo_tokens(source, &mut tokens);
 
         for token in tokens {
             push_token_to_lines(token, &line_starts, source.len(), line_spans.as_mut_slice());
@@ -456,6 +466,54 @@ fn collect_query_tokens(
             priority: syntax_capture.priority,
         });
     }
+}
+
+/// Spans covering a todo comment's badge and its message within `line`.
+pub(crate) fn todo_spans_in_line(
+    line: &str,
+    todo: &TodoMatch,
+) -> [(std::ops::Range<usize>, SyntaxRole); 3] {
+    // The badge takes the space before the keyword, and its colon is drawn in the fill
+    // colour, so `TODO:` reads as a ` TODO ` pill.
+    let start = todo.keyword.start - usize::from(line[..todo.keyword.start].ends_with([' ', '\t']));
+    let colon = todo.keyword.end - 1;
+    [
+        (start..todo.keyword.end, SyntaxRole::Todo(todo.kind)),
+        (colon..todo.keyword.end, SyntaxRole::TodoColon(todo.kind)),
+        (todo.message.clone(), SyntaxRole::TodoMessage(todo.kind)),
+    ]
+}
+
+/// Adds badge and message tokens for todo keywords inside comment tokens.
+fn collect_todo_tokens(source: &str, tokens: &mut Vec<TokenSpan>) {
+    let mut seen = std::collections::HashSet::new();
+    let mut todos = Vec::new();
+    for token in tokens
+        .iter()
+        .filter(|token| token.role == SyntaxRole::Comment)
+    {
+        let Some(comment) = source.get(token.start_byte..token.end_byte) else {
+            continue;
+        };
+        let mut line_start = token.start_byte;
+        for line in comment.split('\n') {
+            if let Some(todo) = find_todo(line)
+                && seen.insert(line_start + todo.keyword.start)
+            {
+                for (range, role) in todo_spans_in_line(line, &todo) {
+                    let priority = todo_priority(role);
+                    todos.push(TokenSpan {
+                        start_byte: line_start + range.start,
+                        end_byte: line_start + range.end,
+                        role,
+                        priority,
+                    });
+                }
+            }
+            line_start += line.len() + 1;
+        }
+    }
+    tokens.extend(todos);
 }
 
 fn collect_inline_ranges(node: Node<'_>, ranges: &mut Vec<Range>) {
@@ -833,6 +891,29 @@ pub fn line_spans_for_source(
     let mut engine = QuerySyntaxEngine::new(config)?;
     let (spans, _) = engine.parse_line_spans(source, None)?;
     Some(spans)
+}
+
+/// Highlights whole sources off the UI thread, keeping each language's compiled queries.
+#[derive(Default)]
+pub(crate) struct SourceHighlighter {
+    engines: std::collections::HashMap<SyntaxLanguage, Option<QuerySyntaxEngine>>,
+}
+
+impl SourceHighlighter {
+    pub(crate) fn line_spans(
+        &mut self,
+        source: &str,
+        language: SyntaxLanguage,
+    ) -> Option<Vec<Vec<LineSyntaxSpan>>> {
+        let engine = self
+            .engines
+            .entry(language)
+            .or_insert_with(|| QuerySyntaxEngine::new(language_config_for(language)?))
+            .as_mut()?;
+        engine
+            .parse_line_spans(source, None)
+            .map(|(spans, _)| spans)
+    }
 }
 
 pub fn scope_guides_enabled(language: Option<SyntaxLanguage>) -> bool {
@@ -1751,6 +1832,19 @@ pub fn lexical_fallback_line_spans(source_line: &str) -> Vec<LineSyntaxSpan> {
                 role: SyntaxRole::Comment,
                 priority: 10,
             });
+            let comment = &source_line[cursor..comment_end];
+            if let Some(todo) = find_todo(comment) {
+                spans.extend(todo_spans_in_line(comment, &todo).into_iter().filter_map(
+                    |(range, role)| {
+                        (range.start < range.end).then_some(LineSyntaxSpan {
+                            start_byte: cursor + range.start,
+                            end_byte: cursor + range.end,
+                            role,
+                            priority: todo_priority(role),
+                        })
+                    },
+                ));
+            }
             if comment_end == bytes.len() {
                 break;
             }
@@ -2274,6 +2368,48 @@ mod tests {
 
         let tree = super::parse_tree("`", SyntaxLanguage::Markdown).expect("markdown tree");
         assert!(!super::delimiter_split("`", &tree, 0, "`"));
+    }
+
+    #[test]
+    fn todo_keywords_in_comments_get_badges_and_message_colours() {
+        use crate::todo::TodoKind;
+        let source = "// TODO: tidy\nlet s = \"FIX: no\";\n/* first\n   HACK(me): block */\n";
+        let lines = highlighted_lines(SyntaxLanguage::Rust, source, 0, 4);
+        // The badge takes the space before `TODO:` and hides its colon.
+        assert!(covers(&lines[0], SyntaxRole::Todo(TodoKind::Todo), 2, 8));
+        assert!(covers(
+            &lines[0],
+            SyntaxRole::TodoColon(TodoKind::Todo),
+            7,
+            8
+        ));
+        assert!(covers(
+            &lines[0],
+            SyntaxRole::TodoMessage(TodoKind::Todo),
+            9,
+            13
+        ));
+        assert!(
+            !lines[1]
+                .iter()
+                .any(|span| matches!(span.role, SyntaxRole::Todo(_)))
+        );
+        assert!(covers(&lines[3], SyntaxRole::Todo(TodoKind::Hack), 2, 12));
+        assert!(covers(
+            &lines[3],
+            SyntaxRole::TodoColon(TodoKind::Hack),
+            11,
+            12
+        ));
+        assert!(covers(
+            &lines[3],
+            SyntaxRole::TodoMessage(TodoKind::Hack),
+            13,
+            18
+        ));
+
+        let fallback = super::lexical_fallback_line_spans("value = 1 # NOTE: why");
+        assert!(covers(&fallback, SyntaxRole::Todo(TodoKind::Note), 11, 17));
     }
 
     #[test]

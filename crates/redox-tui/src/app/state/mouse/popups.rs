@@ -9,6 +9,7 @@ impl EditorState {
     pub(super) fn mouse_popup_is_active(&self, kind: MousePopup) -> bool {
         match kind {
             MousePopup::Finder => self.mode == EditorMode::Finder && self.finder.is_some(),
+            MousePopup::Todos => self.mode == EditorMode::TodoList && self.todo_list.is_some(),
             MousePopup::Pinboard => {
                 self.mode == EditorMode::PinSelect && self.pin_selector.is_some()
             }
@@ -29,6 +30,7 @@ impl EditorState {
     pub(super) fn dismiss_mouse_popup(&mut self, kind: MousePopup) {
         match kind {
             MousePopup::Finder => self.close_finder(),
+            MousePopup::Todos => self.close_todo_list(),
             MousePopup::Pinboard => self.cancel_pin_selection(),
             MousePopup::Explorer if self.explorer_has_unsaved_changes() => {
                 self.set_status("explorer has unsaved changes; use :w to save or Esc to discard");
@@ -118,6 +120,24 @@ impl EditorState {
             (MousePopup::Finder, MouseTarget::InputCursor(cursor)) => {
                 self.finder_position_query_cursor(*cursor);
             }
+            (MousePopup::Todos, MouseTarget::InputCursor(cursor)) => {
+                self.todo_list_position_query_cursor(*cursor);
+            }
+            (MousePopup::Todos, MouseTarget::Entry { index, .. }) => {
+                // Keep the rows under the pointer where they are.
+                let start = self.todo_popup().map(|popup| {
+                    let rows = self.rendered_todo_list_rows().unwrap_or(popup.rows.len());
+                    crate::ui::widgets::todos::list_window_start(
+                        popup.rows.len(),
+                        popup.selected_row,
+                        rows,
+                        popup.scroll_start,
+                    )
+                });
+                if self.todo_list_select(*index, start) && activate {
+                    self.open_selected_todo();
+                }
+            }
             (MousePopup::Command | MousePopup::Search, MouseTarget::InputCursor(cursor)) => {
                 self.command_line_cursor = self.command_line.floor_char_boundary(*cursor);
             }
@@ -154,6 +174,20 @@ impl EditorState {
             }
             _ => {}
         }
+    }
+
+    /// How many rows the todo list showed last frame.
+    fn rendered_todo_list_rows(&self) -> Option<usize> {
+        let layout = self
+            .mouse
+            .popups
+            .iter()
+            .rev()
+            .find(|layout| layout.kind == MousePopup::Todos)?;
+        layout
+            .frames
+            .first()
+            .map(|frame| crate::ui::widgets::todos::visible_list_rows(frame.height))
     }
 
     fn rendered_mouse_list_window(
@@ -196,6 +230,10 @@ impl EditorState {
                 self.finder_scroll_preview(rows, columns, width, height);
             }
             (MousePopup::Finder, MouseScroll::List) => self.finder_scroll_list(rows),
+            (MousePopup::Todos, MouseScroll::List) => {
+                let visible = crate::ui::widgets::todos::visible_list_rows(rect.height);
+                self.todo_list_scroll(rows, visible);
+            }
             (MousePopup::Pinboard, MouseScroll::List) => self.pin_selector_move(rows),
             (MousePopup::Explorer, _) => {
                 self.with_active_buffer_view_mut(|buffer, view| {

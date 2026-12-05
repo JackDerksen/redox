@@ -658,7 +658,7 @@ min_height = 16
 | --- | --- | --- |
 | `about` | `65 × 52`, `52 × 12` | Supports all four size fields. |
 | `explorer` | `65 × 60`, `20 × 6` | Supports all four size fields. |
-| `finder` | `65 × 60`, `52 × 14` | Also controls the diagnostics and code-actions layouts. |
+| `finder` | `65 × 60`, `52 × 14` | Also controls the diagnostics, code-actions, and todo list layouts. |
 | `diagnostics` | Finder sizing | Alias for the shared finder-style layout. |
 | `code_actions` | Finder sizing | Alias for the shared finder-style layout. |
 | `lsp_marketplace` | `65 × 60`, `52 × 12` | Supports all four size fields. |
@@ -738,6 +738,7 @@ with its own which-key description.
 - `pin_select`
 - `lsp_marketplace`
 - `diagnostics`
+- `todos`
 - `code_actions`
 - `symbol_info`
 - `visual`
@@ -748,7 +749,7 @@ with its own which-key description.
 
 | Category | Actions |
 | --- | --- |
-| Files and tools | `open_explorer`, `open_finder`, `toggle_undo_tree`, `toggle_zen`, `toggle_diagnostics`, `code_actions`, `goto_definition`, `symbol_info`, `completion` |
+| Files and tools | `open_explorer`, `open_finder`, `toggle_undo_tree`, `toggle_zen`, `toggle_diagnostics`, `toggle_todos`, `code_actions`, `goto_definition`, `symbol_info`, `completion` |
 | History | `undo`, `redo`, `repeat_last_change` |
 | Movement | `move_left`, `move_down`, `move_up`, `move_right`, `word_forward`, `word_backward`, `line_start`, `line_end`, `file_start`, `file_end`, `centre_cursor` (`center_cursor` is also accepted), `viewport_down`, `viewport_up` |
 | Editing modes | `insert`, `append`, `insert_line_start`, `append_line_end`, `open_line_below`, `open_line_above`, `command`, `search`, `visual`, `visual_line`, `visual_block` |
@@ -760,6 +761,7 @@ with its own which-key description.
 | Pinboard | `pin_next`, `pin_previous`, `pin_open`, `pin_assign`, `pin_delete` |
 | LSP marketplace | `marketplace_next`, `marketplace_previous`, `marketplace_install`, `marketplace_uninstall` |
 | Diagnostics | `diagnostic_next`, `diagnostic_previous`, `diagnostic_open` |
+| Todo list | `todo_next`, `todo_previous`, `todo_open`, `todo_next_kind`, `todo_previous_kind` |
 | Code actions | `code_action_next`, `code_action_previous`, `code_action_apply` |
 | Symbol information | `symbol_info_next`, `symbol_info_previous` |
 
@@ -919,6 +921,9 @@ it.
 - Constants: `constant`, `constant_builtin`, `constant_macro`
 - Other tokens: `comment`, `constructor`, `attribute`, `property`, `operator`,
   `punctuation_delimiter`, `punctuation_bracket`, `punctuation_special`
+- Todo comments: `todo_fix`, `todo_todo`, `todo_hack`, `todo_warn`,
+  `todo_perf`, `todo_note`, `todo_test`. The foreground colours the comment's
+  message and fills its keyword badge; the badge text uses the theme's `black`.
 
 ### UI style keys
 

@@ -38,6 +38,7 @@ pub enum PopupKind {
     Performance,
     Pinboard,
     Search,
+    Todos,
 }
 
 pub fn popup_title(kind: PopupKind, title: &str, enabled: bool) -> String {
@@ -152,5 +153,6 @@ fn popup_icon(kind: PopupKind) -> &'static str {
         PopupKind::Performance => "",
         PopupKind::Pinboard => "",
         PopupKind::Search => "",
+        PopupKind::Todos => "\u{f0ae}",
     }
 }

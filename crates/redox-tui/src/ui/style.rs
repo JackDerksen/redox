@@ -5,6 +5,7 @@ pub use crate::ui::text_style::{TextFormat, TextStyle, Underline};
 use minui::Color;
 
 use crate::app::{DiagnosticSeverity, GitFileStatusKind, GitGutterKind};
+use crate::todo::TodoKind;
 
 pub const STATUS_BAR_HEIGHT_ROWS: usize = 1;
 pub const STATUS_BAR_HEIGHT_CELLS: u16 = STATUS_BAR_HEIGHT_ROWS as u16;
@@ -48,6 +49,12 @@ pub enum SyntaxRole {
     PunctuationDelimiter,
     PunctuationBracket,
     PunctuationSpecial,
+    /// A todo keyword such as `TODO:`, drawn as a filled badge.
+    Todo(TodoKind),
+    /// A todo keyword's colon, hidden in the badge's fill.
+    TodoColon(TodoKind),
+    /// The rest of a todo comment after its keyword.
+    TodoMessage(TodoKind),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -833,6 +840,15 @@ pub struct SyntaxStyle {
     pub punctuation_delimiter: TextStyle,
     pub punctuation_bracket: TextStyle,
     pub punctuation_special: TextStyle,
+    pub todo_fix: TextStyle,
+    pub todo_todo: TextStyle,
+    pub todo_hack: TextStyle,
+    pub todo_warn: TextStyle,
+    pub todo_perf: TextStyle,
+    pub todo_note: TextStyle,
+    pub todo_test: TextStyle,
+    /// Text on a todo badge, whose fill is the kind's colour.
+    pub todo_badge_text: Color,
 }
 
 impl SyntaxStyle {
@@ -875,7 +891,36 @@ impl SyntaxStyle {
             punctuation_delimiter: TextStyle::new(theme.white, bg),
             punctuation_bracket: TextStyle::new(theme.white, bg),
             punctuation_special: TextStyle::new(theme.orange, bg),
+            todo_fix: TextStyle::new(theme.red, bg),
+            todo_todo: TextStyle::new(theme.purple, bg),
+            todo_hack: TextStyle::new(theme.orange, bg),
+            todo_warn: TextStyle::new(theme.yellow, bg),
+            todo_perf: TextStyle::new(theme.light_purple, bg),
+            todo_note: TextStyle::new(theme.blue, bg),
+            todo_test: TextStyle::new(theme.light_blue, bg),
+            todo_badge_text: theme.black,
         }
+    }
+
+    /// The colour of todo comments of `kind`.
+    pub fn todo(&self, kind: TodoKind) -> TextStyle {
+        match kind {
+            TodoKind::Fix => self.todo_fix,
+            TodoKind::Todo => self.todo_todo,
+            TodoKind::Hack => self.todo_hack,
+            TodoKind::Warn => self.todo_warn,
+            TodoKind::Perf => self.todo_perf,
+            TodoKind::Note => self.todo_note,
+            TodoKind::Test => self.todo_test,
+        }
+    }
+
+    /// A todo keyword's badge: the kind's colour as the fill.
+    pub fn todo_badge(&self, kind: TodoKind) -> TextStyle {
+        let message = self.todo(kind);
+        let mut badge = TextStyle::new(self.todo_badge_text, message.fg);
+        badge.format = message.format;
+        badge.bold()
     }
 
     pub fn color_for(&self, role: SyntaxRole) -> TextStyle {
@@ -916,6 +961,12 @@ impl SyntaxStyle {
             SyntaxRole::PunctuationDelimiter => self.punctuation_delimiter,
             SyntaxRole::PunctuationBracket => self.punctuation_bracket,
             SyntaxRole::PunctuationSpecial => self.punctuation_special,
+            SyntaxRole::Todo(kind) => self.todo_badge(kind),
+            SyntaxRole::TodoColon(kind) => {
+                let badge = self.todo_badge(kind);
+                badge.with_colors(badge.bg, badge.bg)
+            }
+            SyntaxRole::TodoMessage(kind) => self.todo(kind),
         }
     }
 }
@@ -1245,6 +1296,13 @@ impl UiStyle {
             ),
             ("punctuation_bracket", &mut self.syntax.punctuation_bracket),
             ("punctuation_special", &mut self.syntax.punctuation_special),
+            ("todo_fix", &mut self.syntax.todo_fix),
+            ("todo_todo", &mut self.syntax.todo_todo),
+            ("todo_hack", &mut self.syntax.todo_hack),
+            ("todo_warn", &mut self.syntax.todo_warn),
+            ("todo_perf", &mut self.syntax.todo_perf),
+            ("todo_note", &mut self.syntax.todo_note),
+            ("todo_test", &mut self.syntax.todo_test),
         ]
         .into_iter()
     }

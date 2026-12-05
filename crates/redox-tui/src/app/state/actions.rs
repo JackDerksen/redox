@@ -20,7 +20,7 @@ impl EditorState {
         }
         if matches!(
             self.mode,
-            EditorMode::Command | EditorMode::Search | EditorMode::Finder
+            EditorMode::Command | EditorMode::Search | EditorMode::Finder | EditorMode::TodoList
         ) && let InputAction::Paste(text) | InputAction::PasteSystemClipboardText(text) = &action
         {
             self.paste_popup_text(text);
@@ -433,6 +433,22 @@ impl EditorState {
             InputAction::LspMarketplaceUninstallSelected => self.uninstall_selected_lsp(),
             InputAction::LspMarketplaceCancel => self.close_lsp_marketplace(),
 
+            // Todo list.
+            InputAction::ToggleTodoList => {
+                self.close_completion();
+                self.toggle_todo_list();
+            }
+            InputAction::TodoListChar(c) => self.todo_list_insert_text(c.encode_utf8(&mut [0; 4])),
+            InputAction::TodoListBackspace => self.todo_list_backspace(),
+            InputAction::TodoListMoveLeft => self.todo_list_move_query_cursor(false),
+            InputAction::TodoListMoveRight => self.todo_list_move_query_cursor(true),
+            InputAction::TodoListMoveNext => self.todo_list_move_selection(1),
+            InputAction::TodoListMovePrev => self.todo_list_move_selection(-1),
+            InputAction::TodoListNextKind => self.todo_list_cycle_kind(true),
+            InputAction::TodoListPrevKind => self.todo_list_cycle_kind(false),
+            InputAction::TodoListOpenSelected => self.open_selected_todo(),
+            InputAction::TodoListCancel => self.close_todo_list(),
+
             // Finder.
             InputAction::OpenFinder => {
                 self.close_completion();
@@ -838,6 +854,8 @@ impl EditorState {
         }
         if self.mode == EditorMode::Finder {
             self.finder_insert_text(&text);
+        } else if self.mode == EditorMode::TodoList {
+            self.todo_list_insert_text(&text);
         } else {
             if self.mode == EditorMode::Command {
                 self.detach_command_history_navigation();
@@ -1323,6 +1341,17 @@ fn action_modes(action: &InputAction) -> Option<&'static [EditorMode]> {
         | A::IndentVisualSelection { .. }
         | A::OutdentVisualSelection { .. } => VISUAL,
         A::ToggleDiagnosticsList | A::TriggerCodeActions => &[M::Normal, M::DiagnosticsList],
+        A::ToggleTodoList => &[M::Normal, M::TodoList],
+        A::TodoListChar(_)
+        | A::TodoListBackspace
+        | A::TodoListMoveLeft
+        | A::TodoListMoveRight
+        | A::TodoListMoveNext
+        | A::TodoListMovePrev
+        | A::TodoListNextKind
+        | A::TodoListPrevKind
+        | A::TodoListOpenSelected
+        | A::TodoListCancel => &[M::TodoList],
         A::CommandChar(_)
         | A::CommandBackspace
         | A::CommandMoveLeft

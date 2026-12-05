@@ -9,6 +9,7 @@ pub enum EditorMode {
     PinSelect,
     LspMarketplace,
     DiagnosticsList,
+    TodoList,
     CodeActions,
     SymbolInfo,
     Visual,
@@ -25,6 +26,7 @@ impl EditorMode {
                 | EditorMode::PinSelect
                 | EditorMode::LspMarketplace
                 | EditorMode::DiagnosticsList
+                | EditorMode::TodoList
                 | EditorMode::CodeActions
                 | EditorMode::SymbolInfo
         )

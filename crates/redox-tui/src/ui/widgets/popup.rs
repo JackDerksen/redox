@@ -15,6 +15,7 @@ const POPUP_ANCHOR_WIDTH_PERCENT: u16 = 65;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum MousePopup {
     Finder,
+    Todos,
     Pinboard,
     Explorer,
     About,
