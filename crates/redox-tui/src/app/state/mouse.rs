@@ -789,6 +789,19 @@ impl EditorState {
                     self.mouse.last_click = None;
                 }
             }
+            Event::MouseClick {
+                button: MouseButton::Right,
+                x,
+                y,
+            } => {
+                self.mouse.last_click = None;
+                let hit = x
+                    .checked_sub(self.mouse.origin)
+                    .and_then(|x| popup.hit_click(x, y));
+                if let Some(Some(MouseTarget::Link(url))) = hit {
+                    self.copy_about_link(&url);
+                }
+            }
             Event::MouseScroll { x, y, delta } | Event::MouseScrollHorizontal { x, y, delta } => {
                 self.mouse.last_click = None;
                 let horizontal = matches!(event, Event::MouseScrollHorizontal { .. });

@@ -127,6 +127,7 @@ pub(crate) fn handle_editor_event_inner(
         if let Some(key) = state.mouse.pending_key.take() {
             return handle_editor_event_inner(state, clipboard, key);
         }
+        copy_pending_to_system_clipboard(state, clipboard);
         return !state.should_quit;
     }
     // Terminals with enhanced keyboard reporting send `y` as a key with
@@ -220,22 +221,31 @@ fn handle_editor_key(
         },
         action => state.apply_input(action, w, h),
     }
-    if let Some(text) = state.take_pending_system_clipboard() {
-        match clipboard.as_mut() {
-            Some(system_clipboard) => {
-                if let Err(error) = system_clipboard.copy(&text) {
-                    state.set_status(format!("clipboard copy failed: {error}"));
-                } else {
-                    state.confirm_yank("yanked to system clipboard");
-                }
-            }
-            None => {
-                state.set_status("system clipboard unavailable");
-            }
-        }
-    }
+    copy_pending_to_system_clipboard(state, clipboard);
 
     !state.should_quit
+}
+
+/// Copies what the event left for the system clipboard.
+fn copy_pending_to_system_clipboard(state: &mut EditorState, clipboard: &mut Option<Clipboard>) {
+    let Some(text) = state.take_pending_system_clipboard() else {
+        return;
+    };
+    let message = state.take_pending_clipboard_message();
+    match clipboard.as_mut() {
+        Some(system_clipboard) => {
+            if let Err(error) = system_clipboard.copy(&text) {
+                state.set_status(format!("clipboard copy failed: {error}"));
+            } else if let Some(message) = message {
+                state.set_status(message);
+            } else {
+                state.confirm_yank("yanked to system clipboard");
+            }
+        }
+        None => {
+            state.set_status("system clipboard unavailable");
+        }
+    }
 }
 
 pub(crate) fn install_keyboard_bindings(

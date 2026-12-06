@@ -32,12 +32,20 @@ pub(crate) enum MousePopup {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum MouseTarget {
-    Entry { index: usize, identity: String },
+    Entry {
+        index: usize,
+        identity: String,
+    },
     FinderEntry(PathBuf),
     BufferPosition(Pos),
     InputCursor(usize),
-    DiagnosticAction { index: usize, identity: String },
+    DiagnosticAction {
+        index: usize,
+        identity: String,
+    },
     Key(String),
+    /// A link's URL: a click opens it and a right-click copies it.
+    Link(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

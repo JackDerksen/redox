@@ -141,6 +141,10 @@ impl EditorState {
             (MousePopup::Command | MousePopup::Search, MouseTarget::InputCursor(cursor)) => {
                 self.command_line_cursor = self.command_line.floor_char_boundary(*cursor);
             }
+            // The second click of a double-click doesn't open the link again.
+            (MousePopup::About, MouseTarget::Link(url)) if !activate => {
+                self.open_about_link(url);
+            }
             (MousePopup::WhichKey, MouseTarget::Key(key)) => {
                 self.mouse.pending_key = crate::input::which_key_event(key, self.input.leader());
             }

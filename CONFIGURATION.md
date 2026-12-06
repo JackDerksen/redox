@@ -250,6 +250,7 @@ second click.
 | Symbol information | Scroll the documentation. |
 | Command and search | Click to position the input cursor. Wheel events are ignored. |
 | Which-key | Click a concrete key to use it; placeholders still require keyboard input. |
+| About | Click a link to open it in the default browser, or right-click it to copy the address. |
 | Undo tree | Scroll the history vertically or its preview in either direction; click a history row to focus the panel and select it, or click the editor to return to editing. Drag the panel's edge to resize it, as with the sidebar. Scrolling does not change keyboard focus or restore a revision. Selecting another revision resets the preview's scroll position. |
 
 Left-click outside a popup to dismiss it. For stacked popups, this closes only

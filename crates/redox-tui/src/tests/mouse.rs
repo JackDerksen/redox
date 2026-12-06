@@ -901,3 +901,85 @@ fn nested_split_mouse_switches_independent_views_of_the_same_buffer() {
         assert_eq!(state.active_cursor_pos(), cursor);
     }
 }
+
+#[test]
+fn about_links_open_on_click_and_copy_on_right_click() {
+    let _lock = crate::app::state::global_test_state_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut state = EditorState::new(EditorSession::open_initial_unnamed().unwrap());
+    state.configure_mouse(true, false, false, 3, 3);
+    for character in ":about".chars() {
+        handle_editor_event(&mut state, &mut None, Event::Character(character));
+    }
+    handle_editor_event(&mut state, &mut None, Event::Enter);
+    assert!(state.about_popup().is_some());
+    let mut window = TestWindow::new(120, 32);
+    render(&mut state, &mut window);
+    crate::app::state::take_opened_links();
+
+    let repo = MouseTarget::Link("https://github.com/JackDerksen/redox".into());
+    let rect = target_rect(&state, MousePopup::About, &repo);
+    let row = window.row_text(rect.y);
+    assert!(
+        row.contains("GitHub") && row.contains("github.com/JackDerksen/redox"),
+        "{row}"
+    );
+    // The label and the link both take the click, which opens the link once.
+    click(&mut state, &mut window, rect.x, rect.y);
+    assert_eq!(
+        crate::app::state::take_opened_links(),
+        ["https://github.com/JackDerksen/redox"]
+    );
+    assert_eq!(
+        state.status_msg.as_deref(),
+        Some("opening github.com/JackDerksen/redox")
+    );
+    click(&mut state, &mut window, rect.x, rect.y);
+    assert!(
+        crate::app::state::take_opened_links().is_empty(),
+        "a double-click opens the link once"
+    );
+    assert!(
+        state.about_popup().is_some(),
+        "clicking a link keeps the page open"
+    );
+    click(&mut state, &mut window, rect.x + rect.width - 1, rect.y);
+    assert_eq!(
+        crate::app::state::take_opened_links(),
+        ["https://github.com/JackDerksen/redox"]
+    );
+
+    // A right-click copies the whole URL.
+    let site = MouseTarget::Link("https://viis.dev/projects".into());
+    let rect = target_rect(&state, MousePopup::About, &site);
+    assert!(state.handle_mouse_input(&Event::MouseClick {
+        x: rect.x + 2,
+        y: rect.y,
+        button: MouseButton::Right,
+    }));
+    assert_eq!(
+        state.take_pending_system_clipboard().as_deref(),
+        Some("https://viis.dev/projects")
+    );
+    assert_eq!(
+        state.take_pending_clipboard_message().as_deref(),
+        Some("copied viis.dev/projects")
+    );
+    assert!(crate::app::state::take_opened_links().is_empty());
+
+    // Without a clipboard, the copy says so.
+    handle_editor_event(
+        &mut state,
+        &mut None,
+        Event::MouseClick {
+            x: rect.x + 2,
+            y: rect.y,
+            button: MouseButton::Right,
+        },
+    );
+    assert_eq!(
+        state.status_msg.as_deref(),
+        Some("system clipboard unavailable")
+    );
+}

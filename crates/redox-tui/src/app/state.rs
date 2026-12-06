@@ -27,6 +27,8 @@ mod about;
 pub(crate) mod dashboard;
 pub use about::AboutPopup;
 use about::AboutState;
+#[cfg(test)]
+pub(crate) use about::take_opened_links;
 mod analysis;
 use analysis::AnalysisWorker;
 mod explorer;
@@ -440,6 +442,8 @@ pub struct EditorState {
     search_preview_due: Option<Instant>,
     search_source: Option<SearchSource>,
     pending_system_clipboard: Option<String>,
+    /// Shown once the pending copy succeeds, in place of the yank message.
+    pending_clipboard_message: Option<String>,
     explorer_delete_confirmation_token: Option<String>,
     transient_origin_buffer_id: Option<BufferId>,
     transient_origin_dir: Option<PathBuf>,
@@ -543,6 +547,7 @@ impl EditorState {
             search_preview_due: None,
             search_source: None,
             pending_system_clipboard: None,
+            pending_clipboard_message: None,
             explorer_delete_confirmation_token: None,
             transient_origin_buffer_id: None,
             transient_origin_dir: None,
@@ -1306,6 +1311,17 @@ impl EditorState {
             .find(|pane| pane.id == pane_id)
             .map(|pane| pane.options)
             .unwrap_or_default()
+    }
+
+    /// Copies `text` to the system clipboard after the event, then shows `message`.
+    pub(crate) fn copy_to_system_clipboard(&mut self, text: String, message: String) {
+        self.pending_system_clipboard = Some(text);
+        self.pending_clipboard_message = Some(message);
+    }
+
+    /// What a successful copy should say, if not the yank message.
+    pub(crate) fn take_pending_clipboard_message(&mut self) -> Option<String> {
+        self.pending_clipboard_message.take()
     }
 
     pub fn take_pending_system_clipboard(&mut self) -> Option<String> {
