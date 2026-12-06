@@ -300,6 +300,17 @@ pub enum StatusMessageStyle {
     Error,
 }
 
+/// Brackets a key, command, or register in a status message, which the toast
+/// shows as one to type. Messages mark keys with these rather than with
+/// backticks, so a backtick in a file name or a recorded macro stays as it is.
+pub(crate) const STATUS_KEY_START: char = '\u{1}';
+pub(crate) const STATUS_KEY_END: char = '\u{2}';
+
+/// A key, command, or register for a status message to show as one to type.
+pub(crate) fn status_key(key: &str) -> String {
+    format!("{STATUS_KEY_START}{key}{STATUS_KEY_END}")
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SplitAxis {
     Horizontal,

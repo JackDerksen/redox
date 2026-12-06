@@ -17,7 +17,7 @@ use minui::Event;
 use redox_core::{BufferId, BufferKind, Pos, TextBuffer};
 
 use super::resize::DockedPanel;
-use super::{EditorMode, EditorState, GitFileStatusKind};
+use super::{EditorMode, EditorState, GitFileStatusKind, status_key};
 use crate::config::{ExplorerConfig, ExplorerLayout, MIN_SIDEBAR_WIDTH, SidebarPosition};
 use crate::input::{InputAction, macro_key_label};
 use crate::ui::helpers::text_width;
@@ -703,7 +703,11 @@ impl EditorState {
             return false;
         }
         if close && self.sidebar_has_unsaved_changes() {
-            self.set_status("sidebar has unsaved changes (`:w` applies them, `u` undoes them)");
+            self.set_status(format!(
+                "sidebar has unsaved changes ({} applies them, {} undoes them)",
+                status_key(":w"),
+                status_key("u")
+            ));
             return false;
         }
         self.restore_from_sidebar_buffer();
@@ -1177,7 +1181,11 @@ impl EditorState {
         if !line.is_dir {
             match origin {
                 Some(path) if path.is_file() => self.sidebar_open_file(&path),
-                _ => self.set_status(format!("{} does not exist yet; `:w` creates it", line.name)),
+                _ => self.set_status(format!(
+                    "{} does not exist yet; {} creates it",
+                    line.name,
+                    status_key(":w")
+                )),
             }
             return;
         }
@@ -1187,8 +1195,9 @@ impl EditorState {
         }
         let Some(origin) = origin.filter(|path| path.is_dir()) else {
             self.set_status(format!(
-                "{}/ does not exist yet; `:w` creates it",
-                line.name
+                "{}/ does not exist yet; {} creates it",
+                line.name,
+                status_key(":w")
             ));
             return;
         };
@@ -1258,8 +1267,10 @@ impl EditorState {
         };
         if pending {
             self.set_status(format!(
-                "{}/ has unsaved changes; `:w` or `u` before collapsing it",
-                line.name
+                "{}/ has unsaved changes; {} or {} before collapsing it",
+                line.name,
+                status_key(":w"),
+                status_key("u")
             ));
             return;
         }
@@ -1399,9 +1410,11 @@ impl EditorState {
 
     fn toggle_sidebar_hidden(&mut self) {
         if self.sidebar_has_unsaved_changes() {
-            self.set_status(
-                "sidebar has unsaved changes; `:w` or `u` before toggling hidden files",
-            );
+            self.set_status(format!(
+                "sidebar has unsaved changes; {} or {} before toggling hidden files",
+                status_key(":w"),
+                status_key("u")
+            ));
             return;
         }
         let show = !self.sidebar.show_hidden();
@@ -1439,7 +1452,10 @@ impl EditorState {
                 return false;
             }
             if self.explorer_delete_confirmation_token.as_deref() != Some(token.as_str()) {
-                self.set_status("delete target changed; run `:w` again");
+                self.set_status(format!(
+                    "delete target changed; run {} again",
+                    status_key(":w")
+                ));
                 return false;
             }
         } else if confirm_delete {

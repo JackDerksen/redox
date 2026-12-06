@@ -116,6 +116,9 @@ pub struct GitState {
     diff_job_tx: SyncSender<GitDiffJob>,
     next_diff_request: u64,
     base_generation: u64,
+    /// Counts requests to read file statuses again, so a read already under
+    /// way when one arrives does not count as fresh.
+    repo_status_generation: u64,
     diff_rx: Receiver<GitDiffResult>,
     changed: bool,
 }
@@ -180,11 +183,13 @@ struct GitRepoStatusResult {
     repo_root: Option<PathBuf>,
     statuses: Option<RepoStatuses>,
     watch: Option<RepoWatch>,
+    generation: u64,
 }
 
 struct GitRepoStatusJob {
     dir: PathBuf,
     tx: Sender<GitRepoStatusResult>,
+    generation: u64,
 }
 
 #[derive(Debug)]
@@ -225,6 +230,7 @@ impl Default for GitState {
             diff_job_tx,
             next_diff_request: 0,
             base_generation: 0,
+            repo_status_generation: 0,
             diff_rx,
             changed: false,
         }
@@ -272,6 +278,7 @@ impl GitState {
     /// Reads file statuses again, as when files may have changed outside
     /// Redox, leaving open buffers' diffs alone.
     pub(super) fn mark_repo_file_statuses_stale(&mut self) {
+        self.repo_status_generation = self.repo_status_generation.wrapping_add(1);
         for entry in self.repo_status_cache.values_mut() {
             entry.stale = true;
         }
@@ -356,6 +363,7 @@ impl GitState {
         match self.repo_status_job_tx.try_send(GitRepoStatusJob {
             dir: dir.clone(),
             tx,
+            generation: self.repo_status_generation,
         }) {
             Ok(()) => {
                 self.pending_repo_status_dirs.insert(dir);
@@ -460,12 +468,15 @@ impl GitState {
                 }
                 continue;
             };
+            // Statuses read before the latest request to read them again are
+            // shown, but read again on the next check.
+            let stale = result.generation != self.repo_status_generation;
             self.repo_status_cache.insert(
                 repo_root,
                 GitRepoStatusCacheEntry {
                     file_statuses,
                     directory_statuses,
-                    stale: false,
+                    stale,
                     watch: result.watch,
                     next_change_check: Instant::now() + REPO_CHANGE_CHECK_INTERVAL,
                 },
@@ -519,12 +530,14 @@ fn start_repo_status_workers() -> SyncSender<GitRepoStatusJob> {
                         repo_root: Some(repo_root),
                         statuses: Some(statuses),
                         watch,
+                        generation: job.generation,
                     },
                     None => GitRepoStatusResult {
                         requested_dir: job.dir,
                         repo_root: None,
                         statuses: None,
                         watch: None,
+                        generation: job.generation,
                     },
                 });
             }
@@ -1275,6 +1288,30 @@ mod tests {
         state.drain_diff_results();
         assert!(!state.cache[&buffer_id].pending);
         assert!(state.cache[&buffer_id].snapshot.is_some());
+    }
+
+    #[test]
+    fn statuses_read_before_a_refresh_request_are_read_again() {
+        let mut state = GitState::default();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        state.repo_status_rx = receiver;
+        let root = PathBuf::from("/repo");
+        let result = |generation| super::GitRepoStatusResult {
+            requested_dir: root.clone(),
+            repo_root: Some(root.clone()),
+            statuses: Some(Default::default()),
+            watch: None,
+            generation,
+        };
+        // Focus returns while a read that started earlier is still running.
+        let generation = state.repo_status_generation;
+        state.mark_repo_file_statuses_stale();
+        sender.send(result(generation)).unwrap();
+        state.drain_repo_status_results();
+        assert!(state.repo_status_cache[&root].stale);
+        sender.send(result(state.repo_status_generation)).unwrap();
+        state.drain_repo_status_results();
+        assert!(!state.repo_status_cache[&root].stale);
     }
 
     #[test]

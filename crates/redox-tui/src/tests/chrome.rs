@@ -554,3 +554,24 @@ fn about_links_start_in_one_column() {
         "{columns:?}"
     );
 }
+
+#[test]
+fn narrow_about_pages_keep_whole_addresses() {
+    let _lock = lock();
+    let mut state = EditorState::new(EditorSession::open_initial_unnamed().unwrap());
+    keys(&mut state, ":about\n");
+    let window = draw(&mut state, 40, 32);
+    let text: String = (0..32).map(|row| window.row_text(row) + "\n").collect();
+    // Each address sits below its label, wrapped if need be, and is whole.
+    let joined: String = text
+        .lines()
+        .map(|line| line.trim_matches(|ch: char| ch == '│' || ch.is_whitespace()))
+        .collect();
+    for address in [
+        "github.com/JackDerksen/redox",
+        "crates.io/crates/redox-editor",
+        "viis.dev/projects",
+    ] {
+        assert!(joined.contains(address), "{address} is cut short:\n{text}");
+    }
+}

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use redox_core::{BufferId, BufferKind};
 
-use super::{EditorState, StatusMessageStyle};
+use super::{EditorState, StatusMessageStyle, status_key};
 
 /// Rows the tab bar occupies when shown.
 pub(crate) const TABLINE_HEIGHT_ROWS: u16 = 1;
@@ -219,7 +219,10 @@ impl EditorState {
         self.set_status_sticky_lines(vec![
             (question.to_string(), StatusMessageStyle::Normal),
             (format!(" {label}"), StatusMessageStyle::Normal),
-            ("press `y`".to_string(), StatusMessageStyle::Dim),
+            (
+                format!("press {}", status_key("y")),
+                StatusMessageStyle::Dim,
+            ),
         ]);
     }
 

@@ -262,7 +262,8 @@ When a popup closes during a scroll gesture, Redox ignores the remaining wheel
 events until there has been a quarter-second pause. This prevents trackpad
 momentum from scrolling the buffer or another popup after dismissal.
 
-Redox ignores right-clicks and does not display a context menu.
+Redox does not display a context menu. A right-click copies the address of a
+link on the About page and is otherwise ignored.
 
 Set `mouse = false` and run `:config reload` to release mouse capture so the
 terminal can handle selection and its own context menu. Some terminals translate

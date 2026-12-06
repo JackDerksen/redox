@@ -48,8 +48,23 @@ pub(crate) fn draw_about_popup_view(
         .map(|link| text_width(link.label))
         .max()
         .unwrap_or(0);
-    let link_lines = links.map(|link| format!("{:<label_w$}  {}", link.label, link.text));
-    let content_height = about_content_height(max_line_w, &popup.message, &link_lines);
+    // Addresses sit beside their labels when every one fits, and otherwise
+    // below them, wrapped, so none is cut short.
+    let aligned = links
+        .iter()
+        .all(|link| label_w + 2 + text_width(link.text) <= max_line_w as usize);
+    let address_rows = links.map(|link| {
+        if aligned {
+            vec![link.text.to_string()]
+        } else {
+            wrap_text_to_cells(link.text, max_line_w as usize)
+        }
+    });
+    let link_height = address_rows
+        .iter()
+        .map(|rows| rows.len() + usize::from(!aligned))
+        .sum();
+    let content_height = about_content_height(max_line_w, &popup.message, link_height);
     let top = layout.inner_h.saturating_sub(content_height) / 2;
 
     write_clipped_line(
@@ -95,7 +110,7 @@ pub(crate) fn draw_about_popup_view(
         style.about.text,
     )?;
     row = row.saturating_add(1);
-    for (index, link) in links.iter().enumerate() {
+    for (index, (link, rows)) in links.iter().zip(&address_rows).enumerate() {
         // The last link, to other work, sits apart from the editor's own.
         if index == links.len() - 1 {
             row = row.saturating_add(1);
@@ -103,44 +118,52 @@ pub(crate) fn draw_about_popup_view(
         if row >= view.height {
             break;
         }
-        let url_col = left.saturating_add(label_w as u16 + 2);
+        let target = MouseTarget::Link(link.url.to_string());
+        let mut click = |row: u16, col: u16, width: usize| {
+            mouse.clicks.push((
+                MouseRect {
+                    x: layout.x + 1 + col,
+                    y: layout.y + 1 + row,
+                    width: (width as u16).min(inner_w.saturating_sub(col)),
+                    height: 1,
+                },
+                target.clone(),
+            ));
+        };
         write_clipped_line(&mut view, row, left, link.label, muted_text, max_line_w)?;
-        write_clipped_line(
-            &mut view,
-            row,
-            url_col,
-            link.text,
-            style.about.text.underlined(),
-            inner_w.saturating_sub(url_col),
-        )?;
-        // The label and the link both take the click.
-        let width = (url_col - left)
-            .saturating_add(text_width(link.text) as u16)
-            .min(max_line_w);
-        mouse.clicks.push((
-            MouseRect {
-                x: layout.x + 1 + left,
-                y: layout.y + 1 + row,
-                width,
-                height: 1,
-            },
-            MouseTarget::Link(link.url.to_string()),
-        ));
-        row = row.saturating_add(1);
+        let url_col = if aligned {
+            left.saturating_add(label_w as u16 + 2)
+        } else {
+            click(row, left, text_width(link.label));
+            row = row.saturating_add(1);
+            left
+        };
+        for line in rows {
+            if row >= view.height {
+                break;
+            }
+            write_clipped_line(
+                &mut view,
+                row,
+                url_col,
+                line,
+                style.underlined(style.about.text),
+                inner_w.saturating_sub(url_col),
+            )?;
+            // Beside its label, the label takes the click too.
+            let start = if aligned { left } else { url_col };
+            click(row, start, usize::from(url_col - start) + text_width(line));
+            row = row.saturating_add(1);
+        }
     }
     let status = build_editor_status_bar(state, style);
     status.draw(window)?;
     Ok(mouse)
 }
 
-fn about_content_height(width: u16, message: &str, link_lines: &[String]) -> u16 {
-    std::iter::once(message)
-        .chain(link_lines.iter().map(String::as_str))
-        .map(|text| wrap_text_to_cells(text, width as usize).len())
-        .fold(5u16, |height, lines| {
-            height.saturating_add(lines.min(u16::MAX as usize) as u16)
-        })
-        .saturating_add(1)
+fn about_content_height(width: u16, message: &str, link_height: usize) -> u16 {
+    let message_height = wrap_text_to_cells(message, width as usize).len();
+    (5 + message_height + link_height + 1).min(u16::MAX as usize) as u16
 }
 
 pub fn about_popup_inner_size(term_w: u16, term_h: u16, style: &UiStyle) -> (u16, u16) {

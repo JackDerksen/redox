@@ -94,7 +94,7 @@ fn draw_metric(
 ) -> minui::Result<()> {
     let value = format!("{:.1}", metric.value_ms);
     let value_style = if total {
-        style.perf.value.bold()
+        style.bold(style.perf.value)
     } else {
         style.perf.value
     };

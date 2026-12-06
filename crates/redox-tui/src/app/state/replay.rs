@@ -5,7 +5,7 @@ use redox_core::{
     VisualModeKind,
 };
 
-use super::{EditorMode, EditorState};
+use super::{EditorMode, EditorState, status_key};
 use crate::input::{InputAction, InsertKind, OperatorTarget, TextObjectOperator};
 
 const MAX_PLAYBACK_ACTIONS: usize = 10_000;
@@ -161,7 +161,11 @@ impl EditorState {
             }
             InputAction::StartMacroRecording { register } => {
                 if register == "@" {
-                    self.set_status_error("`@` is reserved for `@@` (play the last macro)");
+                    self.set_status_error(format!(
+                        "{} is reserved for {} (play the last macro)",
+                        status_key("@"),
+                        status_key("@@")
+                    ));
                     return;
                 }
                 if self.mode == EditorMode::Normal && !register.is_empty() && self.replay.depth == 0

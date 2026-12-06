@@ -7,10 +7,10 @@ use crate::app::{LspEntryStatusKind, LspMarketplacePopup};
 use crate::ui::UiStyle;
 use crate::ui::icons::{PopupKind, popup_title};
 use crate::ui::widgets::popup::{
-    LIST_TEXT_COL, MousePopup, MouseRect, MouseScroll, MouseTarget, PopupChrome, PopupMouseLayout,
-    anchored_popup_origin, clip_text_to_cells, clip_with_ellipsis, draw_list_row_background,
-    draw_popup_frame_with_meta, draw_popup_scrollbar, draw_popup_view_divider, popup_inner_size,
-    popup_window_view,
+    LIST_BADGE_COL, LIST_TEXT_COL, MousePopup, MouseRect, MouseScroll, MouseTarget, PopupChrome,
+    PopupMouseLayout, anchored_popup_origin, clip_text_to_cells, clip_with_ellipsis,
+    draw_list_row_background, draw_popup_frame_with_meta, draw_popup_scrollbar,
+    draw_popup_view_divider, popup_inner_size, popup_window_view,
 };
 
 const LSP_TITLE: &str = "Language tools"; // Maybe someday this will become a paid DLC
@@ -103,7 +103,9 @@ struct Columns {
     tool_w: u16,
     status: u16,
     status_w: u16,
-    hint: u16,
+    /// Where the key and what it does start, unless the popup is too narrow,
+    /// when the key alone takes the row's badge column.
+    hint: Option<u16>,
 }
 
 impl Columns {
@@ -136,11 +138,7 @@ impl Columns {
             tool_w,
             status,
             status_w,
-            hint: if hint_w > 0 {
-                width.saturating_sub(hint_w + ROW_END_PADDING)
-            } else {
-                width
-            },
+            hint: (hint_w > 0).then(|| width.saturating_sub(hint_w + ROW_END_PADDING)),
         }
     }
 }
@@ -259,7 +257,7 @@ fn draw_marketplace_entries(
         let status = match entry.status_kind {
             LspEntryStatusKind::Ready => base,
             LspEntryStatusKind::Pending => on_row(style.popup.marker),
-            LspEntryStatusKind::Missing => muted.italic(),
+            LspEntryStatusKind::Missing => style.italic(muted),
             LspEntryStatusKind::Informational => muted,
         };
         view.write_str_styled(
@@ -270,13 +268,18 @@ fn draw_marketplace_entries(
         )?;
 
         if selected && let Some((key, action)) = key_hint(&entry.action_label) {
-            view.write_str_styled(row, columns.hint, key, base.bold().into())?;
-            view.write_str_styled(
-                row,
-                columns.hint + text_width(key) as u16 + 1,
-                action,
-                muted.into(),
-            )?;
+            match columns.hint {
+                Some(hint) => {
+                    view.write_str_styled(row, hint, key, style.bold(base).into())?;
+                    view.write_str_styled(
+                        row,
+                        hint + text_width(key) as u16 + 1,
+                        action,
+                        muted.into(),
+                    )?;
+                }
+                None => view.write_str_styled(row, LIST_BADGE_COL, key, style.bold(base).into())?,
+            }
         }
         row = row.saturating_add(1);
     }
@@ -312,17 +315,15 @@ mod tests {
         assert_eq!(columns.tool_w, 33);
         assert!(columns.tool >= columns.language + columns.language_w + COLUMN_GAP);
         assert!(columns.status >= columns.tool + columns.tool_w + COLUMN_GAP);
-        assert!(columns.hint >= columns.status + columns.status_w + COLUMN_GAP);
-        assert_eq!(
-            columns.hint + text_width(WIDEST_HINT) as u16 + ROW_END_PADDING,
-            76
-        );
+        let hint = columns.hint.expect("a 76-cell table keeps the hint");
+        assert!(hint >= columns.status + columns.status_w + COLUMN_GAP);
+        assert_eq!(hint + text_width(WIDEST_HINT) as u16 + ROW_END_PADDING, 76);
     }
 
     #[test]
-    fn narrow_columns_drop_the_key_hint() {
+    fn narrow_columns_leave_only_the_key() {
         let columns = Columns::new(36, 8, 33);
-        assert_eq!(columns.hint, 36);
+        assert_eq!(columns.hint, None);
         assert!(columns.status + columns.status_w <= 36);
     }
 

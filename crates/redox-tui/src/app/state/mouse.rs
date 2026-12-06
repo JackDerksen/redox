@@ -266,6 +266,11 @@ impl EditorState {
                         .popups
                         .iter()
                         .any(|popup| self.mouse_popup_is_active(popup.kind))
+                    // A panel drawn over the code in zen hides the dividers beneath it.
+                    && ![self.mouse.chrome.sidebar, self.mouse.chrome.undo_tree]
+                        .into_iter()
+                        .flatten()
+                        .any(|area| area.contains(x, y))
                     && x >= self.mouse.origin
                     && x < self.mouse.origin.saturating_add(self.mouse.width)
                     && y >= self.mouse.top

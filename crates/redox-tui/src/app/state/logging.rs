@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use minui::Event;
 use serde_json::{Value, json};
 
-use super::{EditorMode, EditorState};
+use super::{EditorMode, EditorState, status_key};
 use crate::config::LoggingConfig;
 use crate::input::{InputAction, macro_key_label};
 
@@ -412,7 +412,10 @@ impl EditorState {
 
     pub(super) fn command_log(&mut self, argument: &str) {
         if self.event_log.is_none() {
-            self.set_status("logging is disabled; set `[logging] enabled = true` in your config");
+            self.set_status(format!(
+                "logging is disabled; set {} in your config",
+                status_key("[logging] enabled = true")
+            ));
             return;
         }
         let note = if argument.starts_with('"') {

@@ -4,7 +4,7 @@ use std::process::{Command, Stdio};
 
 use redox_core::{BufferId, BufferKind, Pos, Selection, TextBuffer};
 
-use super::{EditorMode, EditorState, SplitAxis, calculator};
+use super::{EditorMode, EditorState, SplitAxis, StatusMessageStyle, calculator, status_key};
 use crate::input::InputAction;
 use crate::ui::STATUS_BAR_HEIGHT_ROWS;
 use crate::ui::icons;
@@ -954,7 +954,10 @@ impl EditorState {
             }
         };
         if self.session.meta(id).is_some_and(|meta| meta.dirty) && !force {
-            self.set_status("buffer has unsaved changes; write it or use `:bd!` to discard them");
+            self.set_status(format!(
+                "buffer has unsaved changes; write it or use {} to discard them",
+                status_key(":bd!")
+            ));
             return;
         }
         if self.tab_is_pinned(id) && !force {
@@ -1137,6 +1140,7 @@ impl EditorState {
         let summaries = self.session.summaries();
         let mut written = 0;
         let mut all_saved = true;
+        let mut failed = false;
         let mut messages = Vec::new();
         for summary in summaries
             .iter()
@@ -1150,6 +1154,9 @@ impl EditorState {
             }
             if let Some(message) = self.status_msg.as_deref() {
                 messages.push(format!("{}: {message}", summary.display_name));
+                failed |= self
+                    .status_msg_line_styles
+                    .contains(&StatusMessageStyle::Error);
             }
         }
 
@@ -1171,6 +1178,8 @@ impl EditorState {
                 1 => "written 1 buffer".to_string(),
                 _ => format!("written {written} buffers"),
             });
+        } else if failed {
+            self.set_status_error(messages.join("\n"));
         } else {
             self.set_status(messages.join("\n"));
         }
@@ -1430,7 +1439,11 @@ impl EditorState {
     }
 
     pub(super) fn unsaved_changes_quit_message(&self) -> String {
-        format!("{} (use `:q!` to quit)", self.unsaved_changes_message())
+        format!(
+            "{} (use {} to quit)",
+            self.unsaved_changes_message(),
+            status_key(":q!")
+        )
     }
 }
 

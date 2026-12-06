@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use crate::app::state::{EditorMode, EditorState};
+use crate::app::state::{EditorMode, EditorState, status_key};
 use crate::input::InputAction;
 use crate::ui::STATUS_BAR_HEIGHT_ROWS;
 use crate::ui::widgets::popup::{MousePopup, MouseRect, MouseScroll, MouseTarget};
@@ -33,9 +33,11 @@ impl EditorState {
             MousePopup::Todos => self.close_todo_list(),
             MousePopup::Pinboard => self.cancel_pin_selection(),
             MousePopup::Explorer if self.explorer_has_unsaved_changes() => {
-                self.set_status(
-                    "explorer has unsaved changes; use `:w` to save or `Esc` to discard",
-                );
+                self.set_status(format!(
+                    "explorer has unsaved changes; use {} to save or {} to discard",
+                    status_key(":w"),
+                    status_key("Esc")
+                ));
             }
             MousePopup::Explorer | MousePopup::About => {
                 if self.close_active_surface_buffer_without_quit() {

@@ -434,7 +434,9 @@ pub fn draw_popup_frame_with_meta(
                 clip_with_ellipsis(text, frame_meta_room(inner_w, title)),
                 style,
             )
-        });
+        })
+        // Too narrow a frame leaves no room for it at all.
+        .filter(|(text, _)| !text.is_empty());
     let meta_w = meta
         .as_ref()
         .map_or(0, |(text, _)| text_width(text).saturating_add(2));
@@ -679,7 +681,7 @@ pub fn draw_empty_state(
     let message = clip_text_to_cells(message, view.width as usize);
     let col = view.width.saturating_sub(text_width(&message) as u16) / 2;
     let row = top + view.height.saturating_sub(top + 1) / 2;
-    view.write_str_styled(row, col, &message, style.finder.dim.italic().into())
+    view.write_str_styled(row, col, &message, style.italic(style.finder.dim).into())
 }
 
 /// Draws a scrollbar thumb over the right border of `layout`, when `total`
@@ -732,6 +734,24 @@ pub fn scrollbar_thumb(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn meta_with_no_room_leaves_the_corners_alone() {
+        let mut window = crate::tests::TestWindow::new(4, 3);
+        let style = UiStyle::default();
+        draw_popup_frame_with_meta(
+            &mut window,
+            0,
+            0,
+            2,
+            1,
+            "",
+            Some(("12", style.finder.dim)),
+            PopupChrome::finder(&style),
+        )
+        .unwrap();
+        assert_eq!(window.row_text(0), "╭──╮");
+    }
 
     #[test]
     fn frame_titles_and_meta_sit_in_the_top_border_with_spaces() {

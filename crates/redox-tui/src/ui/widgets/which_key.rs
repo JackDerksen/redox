@@ -143,8 +143,9 @@ fn visible_entries(entries: &[WhichKeyEntry], capacity: usize) -> Vec<WhichKeyEn
     if entries.len() <= capacity {
         return entries.to_vec();
     }
-    if capacity == 0 {
-        return Vec::new();
+    if capacity < 2 {
+        // An overflow row needs a binding beside it to be worth the space.
+        return entries[..capacity].to_vec();
     }
 
     let mut visible = entries[..capacity].to_vec();
@@ -191,4 +192,33 @@ fn draw_entry(
         &description,
         style.which_key.text.into(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(key: &str) -> WhichKeyEntry {
+        WhichKeyEntry {
+            key: key.to_string(),
+            description: format!("{key} action"),
+        }
+    }
+
+    #[test]
+    fn one_row_keeps_a_real_binding() {
+        let entries = [entry("a"), entry("b"), entry("c")];
+        let visible = visible_entries(&entries, 1);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].key, "a");
+    }
+
+    #[test]
+    fn overflow_row_counts_every_hidden_binding() {
+        let entries = [entry("a"), entry("b"), entry("c"), entry("d")];
+        let visible = visible_entries(&entries, 2);
+        assert_eq!(visible[0].key, "a");
+        assert_eq!(visible[1].key, "…");
+        assert_eq!(visible[1].description, "3 more");
+    }
 }

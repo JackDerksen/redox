@@ -1609,6 +1609,33 @@ impl UiStyle {
             .ok_or_else(|| anyhow::anyhow!("unknown UI style {name:?}"))
     }
 
+    /// Adds italics, unless font formatting is off.
+    pub(crate) fn italic(&self, style: TextStyle) -> TextStyle {
+        if self.text_formatting {
+            style.italic()
+        } else {
+            style
+        }
+    }
+
+    /// Adds bold, unless font formatting is off.
+    pub(crate) fn bold(&self, style: TextStyle) -> TextStyle {
+        if self.text_formatting {
+            style.bold()
+        } else {
+            style
+        }
+    }
+
+    /// Adds an underline, unless font formatting is off.
+    pub(crate) fn underlined(&self, style: TextStyle) -> TextStyle {
+        if self.text_formatting {
+            style.underlined()
+        } else {
+            style
+        }
+    }
+
     pub(crate) fn disable_text_formatting(&mut self) {
         self.text_formatting = false;
         for (_, style) in self.syntax_roles_mut() {

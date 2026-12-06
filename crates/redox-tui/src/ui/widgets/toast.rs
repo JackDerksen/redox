@@ -1,7 +1,7 @@
 use minui::{TabPolicy, Window, cell_width};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::app::{EditorState, StatusMessageStyle};
+use crate::app::{EditorState, STATUS_KEY_END, STATUS_KEY_START, StatusMessageStyle, status_key};
 use crate::ui::UiStyle;
 use crate::ui::style::{ToastStyle, dim_foreground_color};
 use crate::ui::widgets::command_line::search_toast_layout;
@@ -145,8 +145,8 @@ enum ToastTone {
     Path,
 }
 
-/// One line of a message before wrapping: its text without the backticks
-/// around keys, and the tone of each character.
+/// One line of a message before wrapping: its text without the marks around
+/// keys, and the tone of each character.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct ToastSource {
     text: String,
@@ -176,62 +176,32 @@ fn toast_sources(message: &str, line_styles: &[StatusMessageStyle]) -> Vec<Toast
 
 fn recording_source(register: &str) -> ToastSource {
     classify_toast_line(
-        &format!("recording `@{register}` (`Q` to stop)"),
+        &format!(
+            "recording {} ({} to stop)",
+            status_key(&format!("@{register}")),
+            status_key("Q")
+        ),
         ToastTone::Text,
     )
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum KeyMark {
-    Plain,
-    Key,
-    Backtick,
-}
-
-/// Finds keys written between backticks. A backtick opens one only at the
-/// start of a word and closes it only at the end of one, so a stray backtick,
-/// such as one in a recorded macro, stays as it is.
-fn key_marks(chars: &[char]) -> Vec<KeyMark> {
-    let mut marks = vec![KeyMark::Plain; chars.len()];
-    let mut index = 0;
-    while index < chars.len() {
-        let opens = chars[index] == '`'
-            && (index == 0 || chars[index - 1].is_whitespace() || chars[index - 1] == '(');
-        let close = opens
-            .then(|| {
-                (index + 2..chars.len()).find(|&end| {
-                    chars[end] == '`'
-                        && chars
-                            .get(end + 1)
-                            .is_none_or(|ch| ch.is_whitespace() || "),.;:!?".contains(*ch))
-                })
-            })
-            .flatten();
-        let Some(close) = close else {
-            index += 1;
-            continue;
-        };
-        marks[index] = KeyMark::Backtick;
-        marks[close] = KeyMark::Backtick;
-        marks[index + 1..close].fill(KeyMark::Key);
-        index = close + 1;
-    }
-    marks
-}
-
-/// Gives each character of a line its tone: keys between backticks and paths
-/// stand out, while asides in brackets and the hint after a `;` step back.
+/// Gives each character of a line its tone: keys a message marks with
+/// `status_key` and paths stand out, while asides in brackets and the hint
+/// after a `;` step back.
 fn classify_toast_line(line: &str, base: ToastTone) -> ToastSource {
-    let chars: Vec<char> = line.chars().collect();
-    let marks = key_marks(&chars);
     let mut source = ToastSource::default();
     let mut depth = 0usize;
     let mut hint = false;
-    for (index, (&ch, mark)) in chars.iter().zip(&marks).enumerate() {
-        let tone = match mark {
-            KeyMark::Backtick => continue,
-            KeyMark::Key => ToastTone::Key,
-            KeyMark::Plain => {
+    let mut key = false;
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        let tone = match ch {
+            STATUS_KEY_START | STATUS_KEY_END => {
+                key = ch == STATUS_KEY_START;
+                continue;
+            }
+            _ if key => ToastTone::Key,
+            _ => {
                 if ch == '(' {
                     depth += 1;
                 }
@@ -243,7 +213,7 @@ fn classify_toast_line(line: &str, base: ToastTone) -> ToastSource {
                 if ch == ')' {
                     depth = depth.saturating_sub(1);
                 }
-                if ch == ';' && depth == 0 && chars.get(index + 1) == Some(&' ') {
+                if ch == ';' && depth == 0 && chars.peek() == Some(&' ') {
                     hint = true;
                 }
                 tone
@@ -306,9 +276,12 @@ fn looks_like_path(token: &[char]) -> bool {
 }
 
 /// The tones of one wrapped line. Wrapping only drops and adds spaces, so
-/// the other characters pair up with the source's in order.
-fn wrapped_tones(line: &str, source: &ToastSource, cursor: &mut usize) -> Vec<ToastTone> {
-    let mut source_chars = source.text.chars().zip(&source.tones).skip(*cursor);
+/// the other characters pair up with the source's in order: `source` goes on
+/// from where the line before left it.
+fn wrapped_tones(
+    line: &str,
+    source: &mut impl Iterator<Item = (char, ToastTone)>,
+) -> Vec<ToastTone> {
     let mut tones = Vec::with_capacity(line.len());
     let mut previous = ToastTone::Text;
     for ch in line.chars() {
@@ -316,17 +289,9 @@ fn wrapped_tones(line: &str, source: &ToastSource, cursor: &mut usize) -> Vec<To
             tones.push(previous);
             continue;
         }
-        let tone = loop {
-            match source_chars.next() {
-                Some((source_ch, &tone)) => {
-                    *cursor += 1;
-                    if source_ch == ch {
-                        break tone;
-                    }
-                }
-                None => break ToastTone::Text,
-            }
-        };
+        let tone = source
+            .find(|(source_ch, _)| *source_ch == ch)
+            .map_or(ToastTone::Text, |(_, tone)| tone);
         previous = tone;
         tones.push(tone);
     }
@@ -433,9 +398,9 @@ fn build_toast_body(
 
     let mut lines = Vec::new();
     for source in sources {
-        let mut cursor = 0;
+        let mut source_chars = source.text.chars().zip(source.tones.iter().copied());
         for text in wrap_toast_line_to_cells(&source.text, text_max_w) {
-            let tones = wrapped_tones(&text, source, &mut cursor);
+            let tones = wrapped_tones(&text, &mut source_chars);
             lines.push(ToastLine { text, tones });
         }
     }
@@ -484,7 +449,8 @@ fn wrap_toast_line_to_cells(line: &str, max_cells: usize) -> Vec<String> {
 }
 
 /// Wraps at spaces, and inside a path after a `/`, so names stay whole
-/// unless one is wider than the toast.
+/// unless one is wider than the toast. Words that share a line keep the
+/// spaces between them, such as those in a recorded macro.
 fn wrap_toast_text(text: &str, max_cells: usize) -> Vec<String> {
     let max_cells = max_cells.max(1);
     let mut lines = Vec::new();
@@ -495,13 +461,21 @@ fn wrap_toast_text(text: &str, max_cells: usize) -> Vec<String> {
         line.clear();
         *line_w = 0;
     };
-    for word in text.split(' ').filter(|word| !word.is_empty()) {
+    let mut rest = text;
+    loop {
+        let after_spaces = rest.trim_start_matches(' ');
+        let spaces = rest.len() - after_spaces.len();
+        let word_end = after_spaces.find(' ').unwrap_or(after_spaces.len());
+        let word = &after_spaces[..word_end];
+        rest = &after_spaces[word_end..];
+        if word.is_empty() {
+            break;
+        }
         let word_w = text_cell_width(word);
-        let gap = usize::from(!line.is_empty());
+        // A line starts at its first word.
+        let gap = if line.is_empty() { 0 } else { spaces };
         if line_w + gap + word_w <= max_cells {
-            if gap == 1 {
-                line.push(' ');
-            }
+            line.push_str(&" ".repeat(gap));
             line.push_str(word);
             line_w += gap + word_w;
             continue;
@@ -509,10 +483,8 @@ fn wrap_toast_text(text: &str, max_cells: usize) -> Vec<String> {
         let breakable = word.contains('/') || word_w > max_cells;
         let room = max_cells.saturating_sub(line_w + gap);
         if breakable && room >= TOAST_PATH_START_ROOM.min(max_cells) {
-            if gap == 1 {
-                line.push(' ');
-                line_w += 1;
-            }
+            line.push_str(&" ".repeat(gap));
+            line_w += gap;
         } else if !line.is_empty() {
             break_line(&mut line, &mut line_w);
         }
@@ -632,7 +604,7 @@ mod tests {
         ToastTone, abbreviate_home, classify_toast_line, recording_source, toast_layout,
         toast_sources, wrap_toast_text,
     };
-    use crate::app::StatusMessageStyle;
+    use crate::app::{StatusMessageStyle, status_key};
     use crate::ui::widgets::perf::PerfPopupLayout;
 
     /// Runs of characters that share a tone.
@@ -728,7 +700,7 @@ mod tests {
     fn toast_layout_keeps_each_lines_tones_when_it_wraps() {
         let layout = toast_layout(
             &toast_sources(
-                "normal words\n   prompt `y` words",
+                &format!("normal words\n   prompt {} words", status_key("y")),
                 &[StatusMessageStyle::Normal, StatusMessageStyle::Dim],
             ),
             16,
@@ -760,7 +732,11 @@ mod tests {
         // The hint after a `;` steps back, and its keys stand out.
         assert_eq!(
             classified(
-                "explorer has unsaved changes; use `:w` to save or `Esc` to discard",
+                &format!(
+                    "explorer has unsaved changes; use {} to save or {} to discard",
+                    status_key(":w"),
+                    status_key("Esc")
+                ),
                 Text
             ),
             owned(&[
@@ -808,17 +784,25 @@ mod tests {
         );
         // A key may hold spaces.
         assert_eq!(
-            classified("set `[logging] enabled = true` first", Text),
+            classified(
+                &format!("set {} first", status_key("[logging] enabled = true")),
+                Text
+            ),
             owned(&[
                 ("set ", Text),
                 ("[logging] enabled = true", Key),
                 (" first", Text),
             ])
         );
-        // A stray backtick, such as one in a recorded macro, stays.
+        // Backticks are only text, such as those in a recorded macro or a
+        // file name.
         assert_eq!(
-            classified("@q  dd`a`bx", Text),
-            owned(&[("@q  dd`a`bx", Text)])
+            classified("i `hi` <Esc>", Text),
+            owned(&[("i `hi` <Esc>", Text)])
+        );
+        assert_eq!(
+            classified(" `report.md`", Text),
+            owned(&[(" `report.md`", Text)])
         );
     }
 
@@ -861,6 +845,33 @@ mod tests {
             ["use :w to save", "or Esc to", "discard"]
         );
         assert_eq!(wrap_toast_text("", 10), [""]);
+    }
+
+    #[test]
+    fn wrapping_keeps_the_spaces_between_words_on_a_line() {
+        // A recorded macro shows the spaces it inserts.
+        assert_eq!(wrap_toast_text("ia  b<Esc>", 20), ["ia  b<Esc>"]);
+        // A new line starts at its first word.
+        assert_eq!(
+            wrap_toast_text("one  two   three", 9),
+            ["one  two", "three"]
+        );
+        assert_eq!(
+            wrap_toast_text("  lead  and trail  ", 20),
+            ["lead  and trail"]
+        );
+    }
+
+    #[test]
+    fn long_messages_keep_their_tones_across_every_line() {
+        let message = format!("{} then {}", "word ".repeat(40), status_key("q"));
+        let layout = toast_layout(&toast_sources(&message, &[]), 30, 40, None)
+            .expect("toast layout should fit");
+        let last = layout.lines.last().expect("a line");
+        assert_eq!(
+            spans(&last.text, &last.tones).last(),
+            Some(&("q".to_string(), ToastTone::Key))
+        );
     }
 
     #[test]

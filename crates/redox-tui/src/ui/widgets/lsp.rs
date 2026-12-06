@@ -38,6 +38,8 @@ const CODE_ACTION_VISIBLE_ROWS: u16 = 12;
 /// four actions.
 const CODE_ACTIONS_SPLIT_ROWS: usize = 6;
 const COLUMN_GAP: u16 = 2;
+/// A code action's kind gives way when its title would get fewer cells.
+const CODE_ACTION_TITLE_MIN_WIDTH: u16 = 12;
 const ROW_END_PADDING: u16 = 1;
 const DIAGNOSTIC_DETAIL_MIN_HEIGHT: u16 = 8;
 const DIAGNOSTIC_DETAIL_MAX_ROWS: usize = 6;
@@ -49,6 +51,36 @@ const SYMBOL_INFO_PADDING: u16 = 1;
 pub fn symbol_info_content_width_limit(term_w: u16) -> usize {
     let chrome = 2 + SYMBOL_INFO_PADDING * 2;
     SYMBOL_INFO_MAX_WIDTH.min(term_w.saturating_sub(chrome + 2)) as usize
+}
+
+/// Below the cursor where it fits, otherwise above; beside the cursor where
+/// it fits, otherwise as far right as it can go, unless that would cover the
+/// cursor and the left side has room.
+fn symbol_info_position(
+    term_w: u16,
+    term_h: u16,
+    inner_w: u16,
+    inner_h: u16,
+    cursor_x: u16,
+    cursor_y: u16,
+) -> (u16, u16) {
+    let (outer_w, outer_h) = (inner_w.saturating_add(2), inner_h.saturating_add(2));
+    let below_y = cursor_y.saturating_add(1);
+    let y = if below_y.saturating_add(outer_h) <= term_h {
+        below_y
+    } else {
+        cursor_y.saturating_sub(outer_h)
+    };
+    let x = cursor_x
+        .saturating_add(1)
+        .min(term_w.saturating_sub(outer_w));
+    let covers_cursor = (x..x.saturating_add(outer_w)).contains(&cursor_x)
+        && (y..y.saturating_add(outer_h)).contains(&cursor_y);
+    if covers_cursor && cursor_x >= outer_w {
+        (cursor_x - outer_w, y)
+    } else {
+        (x, y)
+    }
 }
 
 pub fn draw_symbol_info_popup(
@@ -74,19 +106,10 @@ pub fn draw_symbol_info_popup(
         .clamp(24, SYMBOL_INFO_MAX_WIDTH)
         .min(symbol_info_content_width_limit(term_w) as u16);
     let inner_w = content_width + SYMBOL_INFO_PADDING * 2;
-    // Beside the cursor where it fits, otherwise as far right as it can go.
-    let x = cursor_x
-        .saturating_add(1)
-        .min(term_w.saturating_sub(inner_w + 2));
     let inner_h = (display_lines.len() as u16).clamp(1, SYMBOL_INFO_MAX_HEIGHT);
     let max_scroll = display_lines.len().saturating_sub(inner_h as usize);
     let scroll = popup.scroll.min(max_scroll);
-    let below_y = cursor_y.saturating_add(1);
-    let y = if below_y.saturating_add(inner_h).saturating_add(2) <= term_h {
-        below_y
-    } else {
-        cursor_y.saturating_sub(inner_h.saturating_add(2))
-    };
+    let (x, y) = symbol_info_position(term_w, term_h, inner_w, inner_h, cursor_x, cursor_y);
     let title = popup_title(PopupKind::Information, popup.title, style.icons_enabled);
     let layout = draw_popup_frame_with_meta(
         window,
@@ -656,7 +679,7 @@ fn draw_diagnostic_detail(
             header_row,
             hint_col,
             QUICK_FIX_KEY,
-            style.finder.text.bold().into(),
+            style.bold(style.finder.text).into(),
         )?;
         view.write_str_styled(
             header_row,
@@ -833,7 +856,7 @@ fn draw_diagnostics_code_actions_split(
                 list_start_row,
                 LIST_TEXT_COL,
                 &clip_text_to_cells(message, view.width.saturating_sub(LIST_TEXT_COL) as usize),
-                style.finder.dim.italic().into(),
+                style.italic(style.finder.dim).into(),
             )?;
         }
         return Ok((empty, None));
@@ -927,8 +950,16 @@ fn draw_code_action_entries(
             )?;
         }
 
+        // The title comes first: the kind shows only beside enough of it.
+        let available = view.width.saturating_sub(LIST_TEXT_COL + ROW_END_PADDING);
         let kind = entry.kind.as_deref().unwrap_or_default();
         let kind_w = text_width(kind) as u16;
+        let title_min = (text_width(&entry.title) as u16).min(CODE_ACTION_TITLE_MIN_WIDTH);
+        let kind = if kind_w + COLUMN_GAP + title_min <= available {
+            kind
+        } else {
+            ""
+        };
         let kind_col = view.width.saturating_sub(kind_w + ROW_END_PADDING);
         let title_end = if kind.is_empty() {
             view.width.saturating_sub(ROW_END_PADDING)
@@ -942,7 +973,7 @@ fn draw_code_action_entries(
             &clip_with_ellipsis(&entry.title, title_w),
             base.into(),
         )?;
-        if !kind.is_empty() && title_w > 0 {
+        if !kind.is_empty() {
             let muted = style.finder.dim.with_colors(style.finder.dim.fg, base.bg);
             view.write_str_styled(row, kind_col, kind, muted.into())?;
         }
@@ -1036,6 +1067,45 @@ fn severity_color(style: &UiStyle, severity: DiagnosticSeverity) -> TextStyle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn narrow_code_actions_keep_their_titles() {
+        use crate::app::state::{CodeActionPopup, CodeActionPopupEntry};
+        let popup = CodeActionPopup {
+            title: String::new(),
+            entries: vec![CodeActionPopupEntry {
+                title: "Organize imports".into(),
+                kind: Some("source.organizeImports".into()),
+                preferred: false,
+            }],
+            selected: 0,
+            scroll: 0,
+        };
+        let style = UiStyle {
+            finder: crate::ui::style::FinderStyle {
+                width_percent: 1,
+                min_width: 28,
+                ..UiStyle::default().finder
+            },
+            ..UiStyle::default()
+        };
+        let mut window = crate::tests::TestWindow::new(60, 20);
+        draw_code_actions_popup(&popup, &style, &mut window).unwrap();
+        let text: String = (0..20).map(|row| window.row_text(row) + "\n").collect();
+        assert!(text.contains("Organize imports"), "{text}");
+        assert!(!text.contains("organizeImports"), "{text}");
+    }
+
+    #[test]
+    fn hover_moves_left_rather_than_cover_the_cursor() {
+        // Too tall for above or below, and too wide for the right.
+        let (x, y) = symbol_info_position(80, 18, 26, 12, 74, 8);
+        assert_eq!((x, y), (46, 0));
+        // Room on the right keeps it beside the cursor.
+        assert_eq!(symbol_info_position(80, 18, 26, 12, 10, 8), (11, 0));
+        // Room below keeps it as far right as it goes, off the cursor's row.
+        assert_eq!(symbol_info_position(80, 40, 26, 12, 74, 8), (52, 9));
+    }
 
     fn build_symbol_info_display_lines(
         blocks: &[SymbolInfoBlock],

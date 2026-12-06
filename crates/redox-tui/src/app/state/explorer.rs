@@ -4,7 +4,9 @@ use std::path::{Component, Path, PathBuf};
 
 use redox_core::{BufferId, BufferKind, Pos, TextBuffer};
 
-use super::{BufferViewState, EditorMode, EditorState, GitFileStatusKind, StatusMessageStyle};
+use super::{
+    BufferViewState, EditorMode, EditorState, GitFileStatusKind, StatusMessageStyle, status_key,
+};
 use crate::ui::STATUS_BAR_HEIGHT_ROWS;
 
 /// Stop walking a deleted tree after this many entries; the count is then shown as "N+".
@@ -703,7 +705,10 @@ impl EditorState {
                 return false;
             }
             if self.explorer_delete_confirmation_token.as_deref() != Some(&token) {
-                self.set_status("delete target changed; run `:w` again");
+                self.set_status(format!(
+                    "delete target changed; run {} again",
+                    status_key(":w")
+                ));
                 return false;
             }
         } else {
@@ -1502,7 +1507,10 @@ fn format_explorer_delete_confirmation_lines(
             StatusMessageStyle::Dim,
         ));
     }
-    lines.push(("press `y`".to_string(), StatusMessageStyle::Dim));
+    lines.push((
+        format!("press {}", status_key("y")),
+        StatusMessageStyle::Dim,
+    ));
     lines
 }
 

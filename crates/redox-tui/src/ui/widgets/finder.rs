@@ -388,9 +388,7 @@ pub(crate) fn draw_pin_selector_popup(
                 value_col,
                 &clip_text_to_cells(VACANT_SLOT_LABEL, value_w),
                 style
-                    .finder
-                    .dim
-                    .italic()
+                    .italic(style.finder.dim)
                     .with_colors(muted.fg, base.bg)
                     .into(),
             )?;
@@ -447,7 +445,14 @@ fn draw_entries(
         let selected = actual_index == popup.selected;
         let row = screen_row as u16;
         mouse.add_row(layout, row, MouseTarget::FinderEntry(entry.path.clone()));
-        let base = draw_list_row_background(view, row, selected, true, style)?;
+        let base = if entry.is_pinned && !selected {
+            // A theme may give pinned rows a background of their own.
+            let base = colors.pinned_bg;
+            view.write_str_styled(row, 0, &" ".repeat(view.width as usize), base.into())?;
+            base
+        } else {
+            draw_list_row_background(view, row, selected, true, style)?
+        };
         let muted = colors.dim.with_colors(colors.dim.fg, base.bg);
 
         if entry.is_pinned {

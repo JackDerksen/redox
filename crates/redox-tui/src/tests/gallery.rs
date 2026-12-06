@@ -24,7 +24,7 @@ use crate::app::state::{
     DiagnosticsCodeActionsPane, DiagnosticsPopup, DiagnosticsPopupEntry, DiagnosticsPopupFocus,
     SymbolInfoBlock, SymbolInfoKind, SymbolInfoPopup,
 };
-use crate::app::{EditorState, FramePerfSample, StatusMessageStyle};
+use crate::app::{EditorState, FramePerfSample, StatusMessageStyle, status_key};
 use crate::event_loop::handle_editor_event;
 use crate::project::Project;
 use crate::ui::style::dim_foreground_color;
@@ -205,6 +205,9 @@ fn gallery() {
     let Ok(output) = std::env::var("REDOX_GALLERY") else {
         return;
     };
+    // The scenes run inside a temporary project, so a relative path must be
+    // resolved first.
+    let output = std::path::absolute(output).unwrap();
     let _lock = lock();
     let directory = project();
     let root = fs::canonicalize(directory.path()).unwrap();
@@ -213,7 +216,7 @@ fn gallery() {
         icons_enabled: true,
         ..UiStyle::default()
     };
-    std::env::set_current_dir(&root).unwrap();
+    let working_directory = WorkingDirectory::enter(&root);
     let mut scenes = Vec::new();
     let mut scene = |name: &str, window: TestWindow, frames: Vec<MouseRect>| {
         let crop = crop(&window, &frames);
@@ -236,25 +239,33 @@ fn gallery() {
     for (name, message, error) in [
         (
             "Toast, long",
-            "explorer has unsaved changes; use `:w` to save or `Esc` to discard",
+            format!(
+                "explorer has unsaved changes; use {} to save or {} to discard",
+                status_key(":w"),
+                status_key("Esc")
+            ),
             false,
         ),
         (
             "Toast, error",
-            "could not open /Users/jack/dev/redox/crates/redox-tui/src/app/state.rs: Permission denied (os error 13)",
+            "could not open /Users/jack/dev/redox/crates/redox-tui/src/app/state.rs: Permission denied (os error 13)".into(),
             true,
         ),
         (
             "Toast, partial failure",
-            "format failed: rustfmt exited with status 1 (written anyway)",
+            "format failed: rustfmt exited with status 1 (written anyway)".into(),
             true,
         ),
         (
             "Toast, aside",
-            "sidebar has unsaved changes (`:w` applies them, `u` undoes them)",
+            format!(
+                "sidebar has unsaved changes ({} applies them, {} undoes them)",
+                status_key(":w"),
+                status_key("u")
+            ),
             false,
         ),
-        ("Toast, short", "yanked", false),
+        ("Toast, short", "yanked".into(), false),
     ] {
         let mut state = editor(&root);
         if error {
@@ -274,7 +285,10 @@ fn gallery() {
         (" src/app/".into(), StatusMessageStyle::Normal),
         (" src/ui/mod.rs".into(), StatusMessageStyle::Normal),
         (" Cargo.toml".into(), StatusMessageStyle::Normal),
-        ("press `y`".into(), StatusMessageStyle::Dim),
+        (
+            format!("press {}", status_key("y")),
+            StatusMessageStyle::Dim,
+        ),
     ]);
     let window = render(&mut state, &style, 100, 14);
     scene("Toast, confirmation", window, Vec::new());
@@ -350,6 +364,7 @@ fn gallery() {
     scene("Command line", window, frames(&state));
     let mut state = editor(&root);
     keys(&mut state, "/buffer");
+    state.poll_search_preview(Instant::now() + Duration::from_secs(1));
     let window = render(&mut state, &style, 120, 30);
     scene("Search", window, frames(&state));
     let mut state = editor(&root);
@@ -478,8 +493,14 @@ fn gallery() {
     .unwrap();
     scene("Code actions", window, mouse.frames);
 
+    drop(working_directory);
+
     fs::write(&output, page(&scenes, &style, 13)).unwrap();
-    let directory = Path::new(&output).with_extension("");
+    // Each scene also gets a page of its own, beside the combined one.
+    let mut directory = output.with_extension("");
+    if directory == output {
+        directory.as_mut_os_string().push(".scenes");
+    }
     fs::create_dir_all(&directory).unwrap();
     for (index, scene) in scenes.iter().enumerate() {
         fs::write(
@@ -487,6 +508,26 @@ fn gallery() {
             page(std::slice::from_ref(scene), &style, 15),
         )
         .unwrap();
+    }
+}
+
+/// Works inside a directory, and returns to the previous one when dropped,
+/// even if a scene panics.
+struct WorkingDirectory {
+    previous: std::path::PathBuf,
+}
+
+impl WorkingDirectory {
+    fn enter(directory: &Path) -> Self {
+        let previous = std::env::current_dir().unwrap();
+        std::env::set_current_dir(directory).unwrap();
+        Self { previous }
+    }
+}
+
+impl Drop for WorkingDirectory {
+    fn drop(&mut self) {
+        let _ = std::env::set_current_dir(&self.previous);
     }
 }
 
