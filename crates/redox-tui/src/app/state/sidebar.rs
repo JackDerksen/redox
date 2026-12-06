@@ -703,7 +703,7 @@ impl EditorState {
             return false;
         }
         if close && self.sidebar_has_unsaved_changes() {
-            self.set_status("sidebar has unsaved changes (:w applies them, u undoes them)");
+            self.set_status("sidebar has unsaved changes (`:w` applies them, `u` undoes them)");
             return false;
         }
         self.restore_from_sidebar_buffer();
@@ -1177,7 +1177,7 @@ impl EditorState {
         if !line.is_dir {
             match origin {
                 Some(path) if path.is_file() => self.sidebar_open_file(&path),
-                _ => self.set_status(format!("{} does not exist yet; :w creates it", line.name)),
+                _ => self.set_status(format!("{} does not exist yet; `:w` creates it", line.name)),
             }
             return;
         }
@@ -1186,7 +1186,10 @@ impl EditorState {
             return;
         }
         let Some(origin) = origin.filter(|path| path.is_dir()) else {
-            self.set_status(format!("{}/ does not exist yet; :w creates it", line.name));
+            self.set_status(format!(
+                "{}/ does not exist yet; `:w` creates it",
+                line.name
+            ));
             return;
         };
         self.sidebar.expanded.insert(origin.clone());
@@ -1255,7 +1258,7 @@ impl EditorState {
         };
         if pending {
             self.set_status(format!(
-                "{}/ has unsaved changes; :w or u before collapsing it",
+                "{}/ has unsaved changes; `:w` or `u` before collapsing it",
                 line.name
             ));
             return;
@@ -1329,7 +1332,7 @@ impl EditorState {
             self.restore_from_sidebar_buffer();
         }
         if self.active_buffer_is_surface() && !self.close_active_surfaces_for_command() {
-            self.set_status("cannot return to an editor buffer");
+            self.set_status_error("cannot return to an editor buffer");
             return;
         }
         self.sync_active_pane_view();
@@ -1349,7 +1352,7 @@ impl EditorState {
                 self.sidebar.focused = false;
                 self.input.reset_prefixes();
             }
-            Err(error) => self.set_status(format!("open failed: {error}")),
+            Err(error) => self.set_status_error(format!("open failed: {error}")),
         }
     }
 
@@ -1396,7 +1399,9 @@ impl EditorState {
 
     fn toggle_sidebar_hidden(&mut self) {
         if self.sidebar_has_unsaved_changes() {
-            self.set_status("sidebar has unsaved changes; :w or u before toggling hidden files");
+            self.set_status(
+                "sidebar has unsaved changes; `:w` or `u` before toggling hidden files",
+            );
             return;
         }
         let show = !self.sidebar.show_hidden();
@@ -1421,7 +1426,7 @@ impl EditorState {
             Err(error) => {
                 self.sidebar.confirming_delete = false;
                 self.explorer_delete_confirmation_token = None;
-                self.set_status(format!("sidebar: {error}"));
+                self.set_status_error(format!("sidebar: {error}"));
                 return false;
             }
         };
@@ -1434,7 +1439,7 @@ impl EditorState {
                 return false;
             }
             if self.explorer_delete_confirmation_token.as_deref() != Some(token.as_str()) {
-                self.set_status("delete target changed; run :w again");
+                self.set_status("delete target changed; run `:w` again");
                 return false;
             }
         } else if confirm_delete {
@@ -1451,7 +1456,7 @@ impl EditorState {
         let unfinished = match execute_plan(&plan, &root) {
             Ok(unfinished) => unfinished,
             Err(error) => {
-                self.set_status(format!("sidebar write failed: {error}"));
+                self.set_status_error(format!("sidebar write failed: {error}"));
                 return false;
             }
         };

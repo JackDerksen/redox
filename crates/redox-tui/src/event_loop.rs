@@ -105,7 +105,7 @@ pub(crate) fn handle_editor_event(
             return !state.should_quit;
         }
         Err(error) => {
-            state.set_status(format!("terminal: {error:#}"));
+            state.set_status_error(format!("terminal: {error:#}"));
             return !state.should_quit;
         }
         Ok(false) => {}
@@ -215,9 +215,9 @@ fn handle_editor_key(
         InputAction::PasteSystemClipboard => match clipboard.as_mut() {
             Some(system_clipboard) => match system_clipboard.paste() {
                 Ok(text) => state.apply_input(InputAction::PasteSystemClipboardText(text), w, h),
-                Err(error) => state.set_status(format!("clipboard paste failed: {error}")),
+                Err(error) => state.set_status_error(format!("clipboard paste failed: {error}")),
             },
-            None => state.set_status("system clipboard unavailable"),
+            None => state.set_status_error("system clipboard unavailable"),
         },
         action => state.apply_input(action, w, h),
     }
@@ -235,7 +235,7 @@ fn copy_pending_to_system_clipboard(state: &mut EditorState, clipboard: &mut Opt
     match clipboard.as_mut() {
         Some(system_clipboard) => {
             if let Err(error) = system_clipboard.copy(&text) {
-                state.set_status(format!("clipboard copy failed: {error}"));
+                state.set_status_error(format!("clipboard copy failed: {error}"));
             } else if let Some(message) = message {
                 state.set_status(message);
             } else {
@@ -243,7 +243,7 @@ fn copy_pending_to_system_clipboard(state: &mut EditorState, clipboard: &mut Opt
             }
         }
         None => {
-            state.set_status("system clipboard unavailable");
+            state.set_status_error("system clipboard unavailable");
         }
     }
 }
@@ -316,7 +316,7 @@ pub(crate) fn open_runtime_config(
         .filter(|parent| !parent.as_os_str().is_empty())
         && let Err(error) = std::fs::create_dir_all(parent)
     {
-        state.set_status(format!(
+        state.set_status_error(format!(
             "cannot create configuration directory {}: {error}",
             parent.display()
         ));
@@ -397,7 +397,7 @@ pub(crate) fn reload_runtime_config(
             None => state
                 .set_status("configuration reloaded with built-in defaults (no config file found)"),
         },
-        Err(error) => state.set_status(format!("configuration reload failed: {error:#}")),
+        Err(error) => state.set_status_error(format!("configuration reload failed: {error:#}")),
     }
 }
 
@@ -422,7 +422,7 @@ pub(crate) fn apply_runtime_colorscheme(
             *theme_override = Some(name);
             state.set_status(format!("colorscheme set to {active_theme}"));
         }
-        Err(error) => state.set_status(error.to_string()),
+        Err(error) => state.set_status_error(error.to_string()),
     }
 }
 

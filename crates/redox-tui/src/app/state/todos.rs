@@ -658,14 +658,14 @@ impl EditorState {
         let buffer_id = match self.session.open_file(&item.path) {
             Ok(id) => id,
             Err(error) => {
-                self.set_status(format!("open failed: {error}"));
+                self.set_status_error(format!("open failed: {error}"));
                 return;
             }
         };
         let _ = self.views.entry(buffer_id).or_default();
         self.ensure_buffer_analysis(buffer_id);
         if let Err(error) = self.session.ensure_buffer_fully_loaded(buffer_id) {
-            self.set_status(format!("open failed: {error}"));
+            self.set_status_error(format!("open failed: {error}"));
             return;
         }
         let (width, height) = self.viewport_size();

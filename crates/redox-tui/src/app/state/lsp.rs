@@ -989,7 +989,7 @@ impl EditorState {
                 self.close_completion();
             }
             if let Some(error) = error {
-                self.set_status(error);
+                self.set_status_error(error);
             }
         }
 
@@ -1340,7 +1340,7 @@ impl EditorState {
         }
         if !self.marketplace_tool_available(item) {
             if !self.start_provider_install(item) {
-                self.set_status(format!("no supported installer found for {}", item.label()));
+                self.set_status_error(format!("no supported installer found for {}", item.label()));
                 return;
             }
             self.clear_status();
@@ -1354,7 +1354,7 @@ impl EditorState {
             install_source: None,
         });
         if let Err(error) = save_installed_tools(&self.lsp.installed) {
-            self.set_status(format!("failed to save installed tools: {error}"));
+            self.set_status_error(format!("failed to save installed tools: {error}"));
             self.lsp.installed.remove(&item.id());
             return;
         }
@@ -1370,7 +1370,7 @@ impl EditorState {
             return;
         }
         let Some(record) = self.lsp.installed.get(&item.id()).cloned() else {
-            self.set_status(format!("{} is not installed", item.label()));
+            self.set_status_error(format!("{} is not installed", item.label()));
             return;
         };
         if self.start_provider_uninstall(item, &record) {
@@ -1378,7 +1378,7 @@ impl EditorState {
         }
         self.lsp.installed.remove(&item.id());
         if let Err(error) = save_installed_tools(&self.lsp.installed) {
-            self.set_status(format!("failed to save installed tools: {error}"));
+            self.set_status_error(format!("failed to save installed tools: {error}"));
             self.lsp.installed.insert(item.id(), record);
             return;
         }
@@ -1539,7 +1539,7 @@ impl EditorState {
                     self.lsp
                         .retry_after
                         .insert(workspace.clone(), Instant::now() + LSP_RETRY_DELAY);
-                    self.set_status(format!("failed to start {}: {error}", provider.label));
+                    self.set_status_error(format!("failed to start {}: {error}", provider.label));
                     return;
                 }
             }
@@ -1548,7 +1548,7 @@ impl EditorState {
         let uri = match file_uri(path) {
             Ok(uri) => uri,
             Err(error) => {
-                self.set_status(format!("failed to build file URI: {error}"));
+                self.set_status_error(format!("failed to build file URI: {error}"));
                 return;
             }
         };
@@ -2145,7 +2145,9 @@ impl EditorState {
             }
             self.send_lsp_cancel_request(&key);
             match kind {
-                PendingRequest::GotoDefinition => self.set_status("definition lookup timed out"),
+                PendingRequest::GotoDefinition => {
+                    self.set_status_error("definition lookup timed out")
+                }
                 PendingRequest::CodeActions {
                     origin, trigger, ..
                 } => {
@@ -2160,19 +2162,19 @@ impl EditorState {
                     }
                     if matches!(trigger, CodeActionRequestTrigger::Manual) {
                         self.close_code_actions_popup();
-                        self.set_status("code action request timed out");
+                        self.set_status_error("code action request timed out");
                     }
                 }
                 PendingRequest::ExecuteCommand { .. } => {
-                    self.set_status("quick fix command timed out");
+                    self.set_status_error("quick fix command timed out");
                 }
                 PendingRequest::SymbolInfo { .. } => {
                     self.clear_symbol_info();
-                    self.set_status("symbol info request timed out");
+                    self.set_status_error("symbol info request timed out");
                 }
                 PendingRequest::Completion { .. } => {
                     self.close_completion();
-                    self.set_status("completion request timed out");
+                    self.set_status_error("completion request timed out");
                 }
                 // The next edit pulls again; nothing is waiting on this one.
                 PendingRequest::Diagnostics { .. } => {}
@@ -2203,7 +2205,7 @@ impl EditorState {
         };
         let cursor = self.active_cursor_pos();
         let Some(buffer) = self.session.buffer(active_id) else {
-            self.set_status("active buffer unavailable");
+            self.set_status_error("active buffer unavailable");
             return;
         };
         let line = cursor.line.min(buffer.len_lines().saturating_sub(1));
@@ -2236,7 +2238,7 @@ impl EditorState {
                 self.clear_status();
             }
             Err(error) => {
-                self.set_status(format!("definition request failed: {error}"));
+                self.set_status_error(format!("definition request failed: {error}"));
             }
         }
     }
@@ -2276,7 +2278,7 @@ impl EditorState {
             return;
         };
         let Some(buffer) = self.session.buffer(active_id) else {
-            self.set_status("active buffer unavailable");
+            self.set_status_error("active buffer unavailable");
             return;
         };
         let line = cursor.line.min(buffer.len_lines().saturating_sub(1));
@@ -2308,7 +2310,7 @@ impl EditorState {
                 self.clear_status();
             }
             Err(error) => {
-                self.set_status(format!("symbol info request failed: {error}"));
+                self.set_status_error(format!("symbol info request failed: {error}"));
             }
         }
     }
@@ -2750,7 +2752,7 @@ impl EditorState {
         let cursor = self.active_cursor_pos();
         let Some(buffer) = self.session.buffer(active_id) else {
             if manual {
-                self.set_status("active buffer unavailable");
+                self.set_status_error("active buffer unavailable");
             }
             return;
         };
@@ -2809,7 +2811,7 @@ impl EditorState {
             }
             Err(error) => {
                 if manual {
-                    self.set_status(format!("completion request failed: {error}"));
+                    self.set_status_error(format!("completion request failed: {error}"));
                 }
             }
         }
@@ -2918,13 +2920,13 @@ impl EditorState {
         let active_id = self.session.active_id();
         let buffer = self.session.active_buffer();
         let Some(edit) = completion_edit_for_buffer(&item, buffer, state.requested_at) else {
-            self.set_status("completion has an invalid edit range");
+            self.set_status_error("completion has an invalid edit range");
             return true;
         };
         let additional_edits = match prepare_lsp_edits(buffer, &item.additional_text_edits) {
             Ok(edits) => edits,
             Err(error) => {
-                self.set_status(format!("completion failed: {error}"));
+                self.set_status_error(format!("completion failed: {error}"));
                 return true;
             }
         };
@@ -3124,7 +3126,7 @@ impl EditorState {
                     self.replace_diagnostics_for_source(uri, source.clone(), diagnostics);
                 }
                 if let Some(error) = result.error {
-                    self.set_status(error);
+                    self.set_status_error(error);
                 }
             }
             if let Some(index) = self.lsp.queued_lint_runs.iter().position(|queued| {
@@ -3213,7 +3215,7 @@ impl EditorState {
                 .lsp
                 .lint_runs
                 .push(PendingLintRun { request, receiver }),
-            Err(error) => self.set_status(format!("failed to start linter: {error}")),
+            Err(error) => self.set_status_error(format!("failed to start linter: {error}")),
         }
     }
 
@@ -3246,7 +3248,7 @@ impl EditorState {
                         .get("message")
                         .and_then(Value::as_str)
                         .unwrap_or("unknown LSP error");
-                    self.set_status(format!("definition lookup failed: {detail}"));
+                    self.set_status_error(format!("definition lookup failed: {detail}"));
                     return None;
                 }
                 let target = parse_definition_response(message);
@@ -3292,7 +3294,7 @@ impl EditorState {
                 .get("message")
                 .and_then(Value::as_str)
                 .unwrap_or("unknown LSP error");
-            self.set_status(format!("symbol info failed: {detail}"));
+            self.set_status_error(format!("symbol info failed: {detail}"));
             return true;
         }
 
@@ -3335,7 +3337,7 @@ impl EditorState {
                 .get("message")
                 .and_then(Value::as_str)
                 .unwrap_or("unknown LSP error");
-            self.set_status(format!("completion failed: {detail}"));
+            self.set_status_error(format!("completion failed: {detail}"));
             return true;
         }
 
@@ -3535,7 +3537,7 @@ impl EditorState {
 
     fn jump_to_definition_target(&mut self, target: DefinitionTarget) {
         let Some(path) = file_path_from_uri(&target.uri) else {
-            self.set_status("definition target is not a local file");
+            self.set_status_error("definition target is not a local file");
             return;
         };
         self.transient_origin_buffer_id = None;
@@ -3547,7 +3549,7 @@ impl EditorState {
                 self.ensure_active_lsp_client();
 
                 if let Err(error) = self.session.ensure_buffer_fully_loaded(buffer_id) {
-                    self.set_status(format!("definition load failed: {error}"));
+                    self.set_status_error(format!("definition load failed: {error}"));
                     return;
                 }
 
@@ -3573,7 +3575,7 @@ impl EditorState {
                 self.start_jump_highlight(text_vh);
             }
             Err(error) => {
-                self.set_status(format!("definition open failed: {error}"));
+                self.set_status_error(format!("definition open failed: {error}"));
             }
         }
     }
@@ -3710,7 +3712,9 @@ impl EditorState {
                             },
                         );
                         if let Err(error) = save_installed_tools(&self.lsp.installed) {
-                            self.set_status(format!("failed to save installed tools: {error}"));
+                            self.set_status_error(format!(
+                                "failed to save installed tools: {error}"
+                            ));
                         } else {
                             self.set_status(result.message);
                         }
@@ -3725,7 +3729,9 @@ impl EditorState {
                     ProviderOperationKind::Uninstalling => {
                         self.lsp.installed.remove(&result.item_id);
                         if let Err(error) = save_installed_tools(&self.lsp.installed) {
-                            self.set_status(format!("failed to save installed tools: {error}"));
+                            self.set_status_error(format!(
+                                "failed to save installed tools: {error}"
+                            ));
                         } else {
                             self.set_status(result.message);
                         }
@@ -3736,7 +3742,7 @@ impl EditorState {
                     }
                 }
             } else {
-                self.set_status(result.message);
+                self.set_status_error(result.message);
             }
         }
     }

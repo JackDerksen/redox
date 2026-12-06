@@ -35,7 +35,7 @@ impl EditorState {
             return;
         }
         if !self.close_active_surfaces_for_command() {
-            self.set_status("cannot return to an editor buffer");
+            self.set_status_error("cannot return to an editor buffer");
             return;
         }
         let logo_started_at =
@@ -214,7 +214,7 @@ impl EditorState {
                 return;
             }
             Err(error) => {
-                self.set_status(format!("session restore failed: {error}"));
+                self.set_status_error(format!("session restore failed: {error}"));
                 return;
             }
         };

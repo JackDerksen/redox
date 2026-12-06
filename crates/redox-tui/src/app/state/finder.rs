@@ -1000,7 +1000,7 @@ impl EditorState {
             self.pinned_files.slots = previous_slots;
             self.mode = EditorMode::PinSelect;
             self.pin_selector = Some(selector);
-            self.set_status(format!("pin save failed: {error}"));
+            self.set_status_error(format!("pin save failed: {error}"));
             return;
         }
 
@@ -1043,7 +1043,7 @@ impl EditorState {
         }
         if let Err(error) = self.pinned_files.save() {
             self.pinned_files.slots = previous_slots;
-            self.set_status(format!("pin save failed: {error}"));
+            self.set_status_error(format!("pin save failed: {error}"));
             return;
         }
         selector.selected_slot = next_slot as usize;
@@ -1068,7 +1068,7 @@ impl EditorState {
             return;
         };
         if let Err(error) = self.pinned_files.save() {
-            self.set_status(format!("pin save failed: {error}"));
+            self.set_status_error(format!("pin save failed: {error}"));
             let _ = self.pinned_files.assign_slot(slot, removed);
             return;
         }
@@ -1162,7 +1162,7 @@ impl EditorState {
                 self.clear_status();
             }
             Err(error) => {
-                self.set_status(format!("open failed: {error}"));
+                self.set_status_error(format!("open failed: {error}"));
             }
         }
     }

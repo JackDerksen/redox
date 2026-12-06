@@ -161,7 +161,7 @@ impl EditorState {
             }
             InputAction::StartMacroRecording { register } => {
                 if register == "@" {
-                    self.set_status("@ is reserved for @@ (play the last macro)");
+                    self.set_status_error("`@` is reserved for `@@` (play the last macro)");
                     return;
                 }
                 if self.mode == EditorMode::Normal && !register.is_empty() && self.replay.depth == 0
@@ -429,7 +429,7 @@ impl EditorState {
                 actions.push(InputAction::SetMode(EditorMode::Normal));
                 self.play_actions(&actions, 1, None, width, height);
             } else {
-                self.set_status("repeat count exceeds replay limit");
+                self.set_status_error("repeat count exceeds replay limit");
             }
         } else {
             self.play_actions(
@@ -545,7 +545,7 @@ impl EditorState {
                     .failure
                     .take()
                     .unwrap_or_else(|| "playback stopped: replay limit reached".to_string());
-                self.set_status(message);
+                self.set_status_error(message);
             }
         }
     }

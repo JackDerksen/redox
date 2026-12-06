@@ -1154,7 +1154,7 @@ impl EditorState {
         let Some((opening, closing)) =
             comment_delimiters_for_path(self.session.active_meta().path.as_deref())
         else {
-            self.set_status("comment syntax unavailable for this file");
+            self.set_status_error("comment syntax unavailable for this file");
             return;
         };
         let (start_line, end_line) = if self.mode == EditorMode::Normal {
@@ -1225,7 +1225,7 @@ impl EditorState {
             {
                 replacements
             } else if source.contains(opening) || source.contains(closing) {
-                self.set_status(
+                self.set_status_error(
                     "cannot toggle comments safely: selection contains comment delimiters",
                 );
                 return;

@@ -65,7 +65,7 @@ impl EditorState {
         };
         match open_in_browser(link.url) {
             Ok(()) => self.set_status(format!("opening {}", link.text)),
-            Err(error) => self.set_status(format!("could not open {}: {error}", link.text)),
+            Err(error) => self.set_status_error(format!("could not open {}: {error}", link.text)),
         }
     }
 

@@ -447,7 +447,7 @@ impl EditorState {
             view.undo_history.restore(buffer, target)
         };
         let Some(cursor) = cursor else {
-            self.set_status("undo tree node unavailable");
+            self.set_status_error("undo tree node unavailable");
             return;
         };
 

@@ -586,6 +586,43 @@ impl Default for CommandLineStyle {
     }
 }
 
+/// Status messages in the corner toast: white text, grey for what is
+/// secondary, and colour only for keys and failures.
+#[derive(Debug, Clone, Copy)]
+pub struct ToastStyle {
+    pub border: TextStyle,
+    /// The frame of a toast that reports a failure.
+    pub error: TextStyle,
+    pub text: TextStyle,
+    /// Asides in brackets, hints after a `;`, and prompts.
+    pub muted: TextStyle,
+    /// Keys, commands, and registers to type, written between backticks in a
+    /// message.
+    pub key: TextStyle,
+    /// Paths and file names, each in one tone from start to end.
+    pub path: TextStyle,
+}
+
+impl ToastStyle {
+    pub fn from_theme(theme: BaseTheme) -> Self {
+        let tones = PopupTones::from_theme(theme);
+        Self {
+            border: tones.border,
+            error: TextStyle::new(theme.red, theme.bg),
+            text: tones.text,
+            muted: tones.muted,
+            key: TextStyle::new(theme.blue, theme.bg),
+            path: tones.muted,
+        }
+    }
+}
+
+impl Default for ToastStyle {
+    fn default() -> Self {
+        Self::from_theme(BaseTheme::default())
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct WhichKeyStyle {
     pub background: Color,
@@ -1100,6 +1137,7 @@ pub struct UiStyle {
     pub layout: Layout,
     pub about: AboutStyle,
     pub command_line: CommandLineStyle,
+    pub toast: ToastStyle,
     pub which_key: WhichKeyStyle,
     pub diagnostic_inline: DiagnosticInlineStyle,
     pub explorer: ExplorerStyle,
@@ -1171,6 +1209,7 @@ impl UiStyle {
             layout: Layout::default(),
             about: AboutStyle::from_theme(theme),
             command_line: CommandLineStyle::from_theme(theme),
+            toast: ToastStyle::from_theme(theme),
             which_key: WhichKeyStyle::from_theme(theme),
             diagnostic_inline: DiagnosticInlineStyle::from_theme(theme),
             explorer: ExplorerStyle::from_theme(theme),
@@ -1429,6 +1468,12 @@ impl UiStyle {
             ("command_line.title", &mut self.command_line.title),
             ("command_line.text", &mut self.command_line.text),
             ("command_line.prompt", &mut self.command_line.prompt),
+            ("toast.border", &mut self.toast.border),
+            ("toast.error", &mut self.toast.error),
+            ("toast.text", &mut self.toast.text),
+            ("toast.muted", &mut self.toast.muted),
+            ("toast.key", &mut self.toast.key),
+            ("toast.path", &mut self.toast.path),
             ("diagnostic.error", &mut self.diagnostic_inline.error),
             ("diagnostic.warning", &mut self.diagnostic_inline.warning),
             (

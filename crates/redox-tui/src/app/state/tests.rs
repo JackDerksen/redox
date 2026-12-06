@@ -3909,7 +3909,7 @@ fn command_q_does_not_quit_when_hidden_buffer_is_dirty() {
         .expect("path should have a file name");
     assert!(msg.contains("unsaved changes in"));
     assert!(msg.contains(leaf_a));
-    assert!(msg.contains("use :q! to quit"));
+    assert!(msg.contains("use `:q!` to quit"));
 
     let _ = fs::remove_file(path_a);
     let _ = fs::remove_file(path_b);
@@ -5375,7 +5375,7 @@ fn explorer_write_recursively_deletes_non_empty_directory_after_confirmation() {
     assert!(msg.contains("nested/"));
     assert!(msg.contains("nested/child.txt"));
     assert!(msg.contains("\n nested/"));
-    assert!(msg.contains("\npress y"));
+    assert!(msg.contains("\npress `y`"));
 
     state.apply_input(InputAction::ConfirmExplorerDelete, 80, 24);
     assert!(!doomed_dir.exists());

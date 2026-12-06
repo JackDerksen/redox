@@ -112,7 +112,7 @@ impl EditorState {
                             self.apply_input(action, viewport_width_cells, viewport_height_rows);
                         }
                     }
-                    Err(error) => self.set_status(error.to_string()),
+                    Err(error) => self.set_status_error(error.to_string()),
                 }
             }
             InputAction::RunCommand(command) => self.execute_configured_command(command),
@@ -534,7 +534,7 @@ impl EditorState {
         if let Motion::MarkLine(name) | Motion::MarkExact(name) = motion
             && self.session.active_buffer().mark(name).is_none()
         {
-            self.set_status(format!("Mark {name} is not set"));
+            self.set_status_error(format!("Mark {name} is not set"));
             return ControlFlow::Break(());
         }
         if self.mode == EditorMode::Insert {

@@ -964,6 +964,13 @@ it.
 - Command line: `command_line.border`, `command_line.title`,
   `command_line.text`, `command_line.prompt`, `command_line.ghost`,
   `command_line.error`, `command_line.inactive_title`
+- Toasts: `toast.border`, `toast.error`, `toast.text`, `toast.muted`,
+  `toast.key`, `toast.path`. Messages are `toast.text`. `toast.muted` greys
+  what is secondary: asides in brackets, the hint after a `;`, and prompts.
+  Keys, commands, and registers to type use `toast.key`. Paths and file names
+  use `toast.path`, grey by default, in one tone from start to end. A toast
+  that reports a failure takes `toast.error` for its frame instead of
+  `toast.border`.
 - Which-key: `which_key.background`, `which_key.edge`, `which_key.prefix`,
   `which_key.key`, `which_key.arrow`, `which_key.text`. `which_key.edge`
   colours the popup's frame, and `which_key.prefix` its title, the keys typed

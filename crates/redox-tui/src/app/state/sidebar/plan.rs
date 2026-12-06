@@ -600,7 +600,7 @@ pub(crate) fn delete_confirmation_lines(
             ));
         }
     }
-    lines.push(("press y".to_string(), StatusMessageStyle::Dim));
+    lines.push(("press `y`".to_string(), StatusMessageStyle::Dim));
     lines
 }
 
@@ -960,7 +960,7 @@ mod tests {
                 " docs/",
                 "and 1 move:",
                 " docs/guide.md -> guide.md",
-                "press y"
+                "press `y`"
             ]
         );
     }

@@ -24,7 +24,7 @@ use crate::app::state::{
     DiagnosticsCodeActionsPane, DiagnosticsPopup, DiagnosticsPopupEntry, DiagnosticsPopupFocus,
     SymbolInfoBlock, SymbolInfoKind, SymbolInfoPopup,
 };
-use crate::app::{EditorState, FramePerfSample};
+use crate::app::{EditorState, FramePerfSample, StatusMessageStyle};
 use crate::event_loop::handle_editor_event;
 use crate::project::Project;
 use crate::ui::style::dim_foreground_color;
@@ -231,6 +231,66 @@ fn gallery() {
     state.set_status("Wrote src/main.rs, 38 lines");
     let window = render(&mut state, &style, 120, 30);
     scene("Toast", window, frames(&state));
+
+    // Toasts: long, errors with paths, confirmations, macros, beside tabs.
+    for (name, message, error) in [
+        (
+            "Toast, long",
+            "explorer has unsaved changes; use `:w` to save or `Esc` to discard",
+            false,
+        ),
+        (
+            "Toast, error",
+            "could not open /Users/jack/dev/redox/crates/redox-tui/src/app/state.rs: Permission denied (os error 13)",
+            true,
+        ),
+        (
+            "Toast, partial failure",
+            "format failed: rustfmt exited with status 1 (written anyway)",
+            true,
+        ),
+        (
+            "Toast, aside",
+            "sidebar has unsaved changes (`:w` applies them, `u` undoes them)",
+            false,
+        ),
+        ("Toast, short", "yanked", false),
+    ] {
+        let mut state = editor(&root);
+        if error {
+            state.set_status_error(message);
+        } else {
+            state.set_status(message);
+        }
+        let window = render(&mut state, &style, 100, 14);
+        scene(name, window, Vec::new());
+    }
+    let mut state = editor(&root);
+    state.set_status_sticky_lines(vec![
+        (
+            "confirm deletion of 3 entries:".into(),
+            StatusMessageStyle::Normal,
+        ),
+        (" src/app/".into(), StatusMessageStyle::Normal),
+        (" src/ui/mod.rs".into(), StatusMessageStyle::Normal),
+        (" Cargo.toml".into(), StatusMessageStyle::Normal),
+        ("press `y`".into(), StatusMessageStyle::Dim),
+    ]);
+    let window = render(&mut state, &style, 100, 14);
+    scene("Toast, confirmation", window, Vec::new());
+    let mut state = editor(&root);
+    keys(&mut state, "Qq");
+    state.set_status("yanked");
+    let window = render(&mut state, &style, 100, 14);
+    scene("Toast, recording", window, Vec::new());
+    let mut state = editor(&root);
+    state.tabline = crate::config::TablineConfig {
+        enabled: true,
+        hide_single_buffer: false,
+    };
+    state.set_status("reloaded from disk");
+    let window = render(&mut state, &style, 100, 14);
+    scene("Toast, with tabs", window, Vec::new());
 
     // Zen: the sidebar shows over the code only while it has focus.
     let mut state = editor(&root);

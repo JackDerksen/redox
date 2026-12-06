@@ -296,6 +296,8 @@ impl BufferViewState {
 pub enum StatusMessageStyle {
     Normal,
     Dim,
+    /// A failure: the toast's frame takes the error colour.
+    Error,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -728,6 +730,12 @@ impl EditorState {
         self.status_msg_expires_at = Some(Instant::now() + STATUS_MESSAGE_TIMEOUT);
     }
 
+    /// Reports a failure, which the toast frames in the error colour.
+    pub fn set_status_error(&mut self, message: impl Into<String>) {
+        self.set_status(message);
+        self.status_msg_line_styles.push(StatusMessageStyle::Error);
+    }
+
     pub fn set_status_sticky_lines(&mut self, lines: Vec<(String, StatusMessageStyle)>) {
         self.request_redraw();
         let (lines, styles): (Vec<_>, Vec<_>) = lines.into_iter().unzip();
@@ -998,7 +1006,7 @@ impl EditorState {
 
     pub fn close_active_split(&mut self) {
         if self.panes.len() <= 1 {
-            self.set_status("cannot close the last split");
+            self.set_status_error("cannot close the last split");
             return;
         }
         let closing = self.active_pane;
@@ -1433,7 +1441,7 @@ impl EditorState {
                 DEMAND_LOAD_BUDGET_BYTES,
             )
         {
-            self.set_status(format!("load failed: {error}"));
+            self.set_status_error(format!("load failed: {error}"));
         }
         for (buffer_id, previous_length, previous_status) in loading_buffers {
             if self.session.buffer(buffer_id).map(TextBuffer::len_chars) != previous_length {
@@ -1493,14 +1501,14 @@ impl EditorState {
 
         self.mark_git_repo_statuses_stale();
         if let Some(name) = conflict {
-            self.set_status(format!("file changed on disk: {name} (write blocked)"));
+            self.set_status_error(format!("file changed on disk: {name} (write blocked)"));
         } else if let Some(name) = deleted {
             self.set_status(format!("file deleted on disk: {name}"));
         } else if let Some(name) = failed {
-            self.set_status(format!("failed to reload changed file: {name}"));
+            self.set_status_error(format!("failed to reload changed file: {name}"));
         } else if let Some(error) = diagnostics_error {
-            self.set_status(format!(
-                "reloaded from disk (diagnostics refresh failed: {error})"
+            self.set_status_error(format!(
+                "diagnostics refresh failed: {error} (reloaded anyway)"
             ));
         } else if reloaded == 1 {
             self.set_status("reloaded from disk");
@@ -1545,7 +1553,7 @@ impl EditorState {
                 true
             }
             Err(error) => {
-                self.set_status(format!("load failed: {error}"));
+                self.set_status_error(format!("load failed: {error}"));
                 false
             }
         }

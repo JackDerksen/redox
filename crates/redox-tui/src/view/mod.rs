@@ -83,7 +83,7 @@ pub(crate) fn draw_buffer_view(
         height,
         state.minimum_editor_height(),
     ) {
-        state.set_status(format!("could not resize terminal: {error:#}"));
+        state.set_status_error(format!("could not resize terminal: {error:#}"));
     }
     let editor_height = height.saturating_sub(state.terminal.height(height));
     state.sync_sidebar();

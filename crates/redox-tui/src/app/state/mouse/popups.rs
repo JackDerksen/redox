@@ -33,7 +33,9 @@ impl EditorState {
             MousePopup::Todos => self.close_todo_list(),
             MousePopup::Pinboard => self.cancel_pin_selection(),
             MousePopup::Explorer if self.explorer_has_unsaved_changes() => {
-                self.set_status("explorer has unsaved changes; use :w to save or Esc to discard");
+                self.set_status(
+                    "explorer has unsaved changes; use `:w` to save or `Esc` to discard",
+                );
             }
             MousePopup::Explorer | MousePopup::About => {
                 if self.close_active_surface_buffer_without_quit() {
