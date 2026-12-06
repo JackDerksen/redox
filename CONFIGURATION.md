@@ -527,6 +527,12 @@ numbers, so the code stays put when they appear. A right sidebar leaves the
 editor its full width and draws over the right side of the code; popups still
 draw above it.
 
+In zen mode, open panels stay hidden while the editor has focus. Focusing one
+as usual, with `<leader>e`, `<leader>u`, or `Ctrl-h`/`Ctrl-l` toward its side,
+shows it over that side of the centred area, so the code does not move. It
+hides again when focus returns to the editor, including after opening a file
+from the tree.
+
 The tree is an editable buffer, like the explorer popup. Each line is one
 entry: two spaces of indentation per level, then its name, with `/` after a
 directory. Edit it with the usual motions and operators, and the tree's guides
@@ -634,7 +640,8 @@ middle-click it to close it. Drag a tab to move it; pinned tabs move among
 pinned tabs, and the rest after them. Scroll over the bar, vertically or
 horizontally, or click `‹` or `›`, to bring other tabs into view one at a time
 without switching; switching tabs brings the active tab back. Closing a tab with unsaved changes is refused, as
-with `:bd`. Zen mode hides both the tab bar and the sidebar.
+with `:bd`. Zen mode hides the tab bar, and shows the sidebar only while it has
+focus.
 
 ## Popup sizes
 

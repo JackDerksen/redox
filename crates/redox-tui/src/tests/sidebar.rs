@@ -493,6 +493,68 @@ fn right_sidebar_draws_over_the_code() {
 }
 
 #[test]
+fn zen_shows_the_tree_over_the_code_only_while_it_has_focus() {
+    use crate::app::state::SplitDirection;
+    let _lock = lock();
+    let directory = project();
+    let wide = "0123456789".repeat(6);
+    fs::write(directory.path().join("wide.txt"), format!("{wide}\n")).unwrap();
+    let mut state = sidebar_state(directory.path(), "wide.txt", SidebarPosition::Left);
+    state.zen.enabled = true;
+    state.zen.width_percent = 60;
+    state.zen.min_width = 1;
+    // The zen area is columns 20 to 80; the open tree stays hidden until focused.
+    keys(&mut state, " e\x1b");
+    assert!(state.sidebar_is_visible());
+    assert_eq!(state.sidebar_width(60), 0);
+    let before = draw(&mut state, 100, 12);
+    let text_x = before.row_text(0).find("0123").expect("code");
+    assert_eq!(before.cursor.expect("editor cursor").x as usize, text_x);
+
+    // Focused, it covers the left of the zen area and the code keeps its columns.
+    keys(&mut state, " e");
+    assert!(state.sidebar_is_focused());
+    let open = draw(&mut state, 100, 12);
+    for row in 0..11 {
+        assert_eq!(cells(&open, row, 42, 43), "▕", "row {row}");
+    }
+    assert!(
+        cells(&open, 2, 20, 42).contains("src/"),
+        "{}",
+        open.row_text(2)
+    );
+    assert_eq!(cells(&open, 0, 44, 80), cells(&before, 0, 44, 80));
+    assert_ne!(cells(&open, 11, 42, 43), "▕");
+    // The cursor is in the tree rather than lost behind it.
+    let cursor = open.cursor.expect("tree cursor");
+    assert!(cursor.visible && (20..42).contains(&cursor.x), "{cursor:?}");
+
+    // Back in the editor, the tree hides and the code is as it was.
+    keys(&mut state, "\x1b");
+    assert!(state.sidebar_is_visible() && !state.sidebar_is_focused());
+    let hidden = draw(&mut state, 100, 12);
+    assert_eq!(hidden.row_text(0), before.row_text(0));
+    assert_eq!(hidden.cursor.expect("editor cursor").x as usize, text_x);
+
+    // Moving toward the tree shows it; opening a file from it hides it again.
+    state.focus_split(SplitDirection::Left);
+    assert!(state.sidebar_is_focused());
+    assert_eq!(cells(&draw(&mut state, 100, 12), 3, 42, 43), "▕");
+    select(&mut state, "README.md");
+    keys(&mut state, "\n");
+    assert_eq!(active_file_name(&state), "README.md");
+    assert!(!state.sidebar_is_focused());
+    assert_ne!(cells(&draw(&mut state, 100, 12), 3, 42, 43), "▕");
+
+    // Leaving zen with the tree focused docks it beside the editor again.
+    state.focus_split(SplitDirection::Left);
+    state.toggle_zen();
+    let standard = draw(&mut state, 100, 12);
+    assert_eq!(cells(&standard, 3, 22, 23), "▕");
+    assert!(standard.row_text(1).contains("# Project"));
+}
+
+#[test]
 fn mouse_opens_tree_files_switches_tabs_and_keeps_editor_clicks_aligned() {
     let _lock = lock();
     let directory = project();

@@ -16,10 +16,12 @@ use std::path::{Path, PathBuf};
 use minui::Event;
 use redox_core::{BufferId, BufferKind, Pos, TextBuffer};
 
+use super::resize::DockedPanel;
 use super::{EditorMode, EditorState, GitFileStatusKind};
 use crate::config::{ExplorerConfig, ExplorerLayout, MIN_SIDEBAR_WIDTH, SidebarPosition};
 use crate::input::{InputAction, macro_key_label};
 use crate::ui::helpers::text_width;
+use crate::ui::widgets::panel::PanelSide;
 use plan::{Snapshot, TreeOp, TreePlan, applied_changes, delete_confirmation_lines, execute_plan};
 use tree::{INDENT, ShapeLine, entry_line, parse_shape};
 
@@ -105,8 +107,8 @@ pub(crate) struct SidebarState {
     status_lead: u16,
     /// Status bar columns under a right panel, for the frame being drawn.
     status_trail: u16,
-    /// The part of a right sidebar still to draw over the editor this frame.
-    overlay: Option<SidebarOverlay>,
+    /// The panel still to draw over the editor this frame.
+    overlay: Option<PanelOverlay>,
 }
 
 /// The tree's place when it closed: the entry under the cursor, the scroll,
@@ -118,13 +120,16 @@ struct SidebarReopen {
     editor: BufferId,
 }
 
-/// A right sidebar drawn over the editor, in the editor area's coordinates.
+/// A panel drawn over the editor, in the editor area's coordinates: a right
+/// sidebar, or in zen whichever panel has focus.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct SidebarOverlay {
+pub(crate) struct PanelOverlay {
+    pub(crate) panel: DockedPanel,
+    pub(crate) side: PanelSide,
     pub(crate) width: u16,
-    /// The whole sidebar's height, header included.
+    /// The whole panel's height, header included.
     pub(crate) height: u16,
-    /// Sidebar rows above the editor area, drawn beside the tab bar instead.
+    /// Panel rows above the editor area, drawn beside the tab bar instead.
     pub(crate) skip_rows: u16,
 }
 
@@ -285,13 +290,13 @@ impl EditorState {
     }
 
     /// Sets how this frame lays the panels out against the editor area:
-    /// the status bar columns under a left and a right panel, and the part
-    /// of a right sidebar to draw over the editor.
-    pub(crate) fn set_sidebar_layout(
+    /// the status bar columns under a left and a right panel, and the panel
+    /// to draw over the editor.
+    pub(crate) fn set_panel_layout(
         &mut self,
         status_lead: u16,
         status_trail: u16,
-        overlay: Option<SidebarOverlay>,
+        overlay: Option<PanelOverlay>,
     ) {
         self.sidebar.status_lead = status_lead;
         self.sidebar.status_trail = status_trail;
@@ -306,8 +311,8 @@ impl EditorState {
         self.sidebar.status_trail
     }
 
-    /// The right sidebar's body, if it has not been drawn yet this frame.
-    pub(crate) fn take_sidebar_overlay(&mut self) -> Option<SidebarOverlay> {
+    /// The panel to draw over the editor, if it has not been drawn yet this frame.
+    pub(crate) fn take_panel_overlay(&mut self) -> Option<PanelOverlay> {
         self.sidebar.overlay.take()
     }
 
@@ -316,8 +321,9 @@ impl EditorState {
     }
 
     /// Columns the sidebar occupies, including its edge, in a `total`-wide area.
+    /// Zen shows it only while it has focus.
     pub(crate) fn sidebar_width(&self, total: u16) -> u16 {
-        if !self.sidebar.visible || self.zen.enabled {
+        if !self.sidebar.visible || (self.zen.enabled && !self.sidebar.focused) {
             return 0;
         }
         let available = total.saturating_sub(MIN_EDITOR_COLUMNS);

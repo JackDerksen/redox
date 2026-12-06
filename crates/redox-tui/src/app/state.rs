@@ -67,6 +67,7 @@ mod todos;
 mod undo_tree;
 mod updates;
 use crate::ui::widgets::panel::PanelSide;
+pub(crate) use resize::DockedPanel;
 pub(crate) use undo_tree::UndoTreeSection;
 use undo_tree::UndoTreeState;
 pub use undo_tree::{UndoTreeLineRole, UndoTreeLineSpan};

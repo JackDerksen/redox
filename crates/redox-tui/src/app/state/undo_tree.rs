@@ -126,9 +126,10 @@ impl EditorState {
     }
 
     /// Columns the panel occupies, frame included, in a `total`-wide area
-    /// that other panels have already taken their share of.
+    /// that other panels have already taken their share of. Zen shows it only
+    /// while it has focus.
     pub(crate) fn undo_tree_width(&self, total: u16) -> u16 {
-        if self.undo_tree.is_none() || self.zen.enabled {
+        if self.undo_tree.is_none() || (self.zen.enabled && !self.undo_tree_is_focused()) {
             return 0;
         }
         let available = total.saturating_sub(MIN_EDITOR_COLUMNS);
