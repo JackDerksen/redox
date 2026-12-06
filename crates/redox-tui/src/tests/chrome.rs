@@ -531,3 +531,47 @@ fn tab_close_command_closes_the_current_or_numbered_tab() {
     keys(&mut state, ":tab close! 1\n");
     assert!(state.tab_entries().is_empty(), "{:?}", labels(&state));
 }
+
+#[test]
+fn about_links_start_in_one_column() {
+    let _lock = lock();
+    let mut state = EditorState::new(EditorSession::open_initial_unnamed().unwrap());
+    keys(&mut state, ":about\n");
+    let window = draw(&mut state, 120, 32);
+    let columns: Vec<usize> = ["github.com", "crates.io", "viis.dev"]
+        .into_iter()
+        .map(|url| {
+            (0..32)
+                .find_map(|row| {
+                    let text = window.row_text(row);
+                    text.find(url).map(|byte| text[..byte].chars().count())
+                })
+                .unwrap_or_else(|| panic!("{url} is not on the about page"))
+        })
+        .collect();
+    assert!(
+        columns.windows(2).all(|pair| pair[0] == pair[1]),
+        "{columns:?}"
+    );
+}
+
+#[test]
+fn narrow_about_pages_keep_whole_addresses() {
+    let _lock = lock();
+    let mut state = EditorState::new(EditorSession::open_initial_unnamed().unwrap());
+    keys(&mut state, ":about\n");
+    let window = draw(&mut state, 40, 32);
+    let text: String = (0..32).map(|row| window.row_text(row) + "\n").collect();
+    // Each address sits below its label, wrapped if need be, and is whole.
+    let joined: String = text
+        .lines()
+        .map(|line| line.trim_matches(|ch: char| ch == '│' || ch.is_whitespace()))
+        .collect();
+    for address in [
+        "github.com/JackDerksen/redox",
+        "crates.io/crates/redox-editor",
+        "viis.dev/projects",
+    ] {
+        assert!(joined.contains(address), "{address} is cut short:\n{text}");
+    }
+}

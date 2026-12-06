@@ -155,6 +155,43 @@ fn undo_tree_docks_opposite_the_sidebar_on_the_panel_surface() {
 }
 
 #[test]
+fn zen_shows_the_undo_tree_over_the_code_only_while_it_has_focus() {
+    let _lock = lock();
+    let directory = project();
+    let mut state = panel_state(directory.path(), SidebarPosition::Left);
+    state.zen.enabled = true;
+    state.zen.width_percent = 60;
+    state.zen.min_width = 1;
+    edit(&mut state, "one", 2);
+    keys(&mut state, " u");
+    assert!(state.undo_tree_is_focused());
+    let window = draw(&mut state, 100, 20);
+    // The zen area is columns 20 to 80; the panel covers its right side.
+    let width = state.undo_tree_width(60) as usize;
+    assert!(width > 0);
+    let panel_x = 80 - width;
+    let title = column_of(&window, 0, "Undo tree").expect("undo tree title");
+    assert!((panel_x..80).contains(&title), "{}", window.row_text(0));
+    for row in 2..18 {
+        assert_eq!(window.cells[row][panel_x + 1], '▏', "row {row}");
+    }
+    assert_ne!(window.cells[19][panel_x + 1], '▏');
+
+    // Back in the editor, the panel hides but stays open.
+    ctrl(&mut state, 'h');
+    assert!(!state.undo_tree_is_focused());
+    assert!(state.undo_tree_is_visible());
+    assert_eq!(state.undo_tree_width(60), 0);
+    let hidden = draw(&mut state, 100, 20);
+    for row in 2..18 {
+        assert_ne!(hidden.cells[row][panel_x + 1], '▏', "row {row}");
+    }
+    let code = column_of(&hidden, 0, "one").expect("code");
+    assert!((20..panel_x).contains(&code), "{}", hidden.row_text(0));
+    assert_eq!(hidden.cursor.expect("editor cursor").x as usize, code);
+}
+
+#[test]
 fn undo_tree_follows_tab_switches_and_files_opened_from_the_sidebar() {
     let _lock = lock();
     let directory = project();

@@ -1320,7 +1320,7 @@ fn finder_shows_pins_and_filters_files() {
         let results = layout.frames[0];
         let pinned_count = popup.entries.len() as u16;
         let message_row = results.y + 1 + pinned_count + (results.height - 3 - pinned_count) / 2;
-        assert!(window.row_text(message_row).contains("<no matches>"));
+        assert!(window.row_text(message_row).contains("No matches"));
     });
 }
 
@@ -3909,7 +3909,7 @@ fn command_q_does_not_quit_when_hidden_buffer_is_dirty() {
         .expect("path should have a file name");
     assert!(msg.contains("unsaved changes in"));
     assert!(msg.contains(leaf_a));
-    assert!(msg.contains("use :q! to quit"));
+    assert!(msg.contains(&format!("use {} to quit", status_key(":q!"))));
 
     let _ = fs::remove_file(path_a);
     let _ = fs::remove_file(path_b);
@@ -4009,6 +4009,28 @@ fn write_all_saves_visible_and_hidden_buffers_without_changing_layout() {
     run_command(&mut state, "qall");
     assert!(state.should_quit);
     assert!(state.about.is_some());
+}
+
+#[test]
+fn write_all_frames_a_failed_write_as_an_error() {
+    let _guard = global_test_state_lock().lock().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let first = directory.path().join("first.txt");
+    let blocked = directory.path().join("blocked.txt");
+    let mut state = state_with_text(first.clone(), "first\n");
+    state.apply_input(InputAction::Paste("!".into()), 80, 24);
+    fs::write(&blocked, "blocked\n").unwrap();
+    run_command(&mut state, &format!("e {}", blocked.display()));
+    state.apply_input(InputAction::Paste("!".into()), 80, 24);
+    // A directory in the file's place makes its write fail.
+    fs::remove_file(&blocked).unwrap();
+    fs::create_dir(&blocked).unwrap();
+
+    run_command(&mut state, "wa");
+    assert_eq!(fs::read_to_string(&first).unwrap(), "!first\n");
+    let message = state.status_msg.as_deref().unwrap();
+    assert!(message.contains("blocked.txt: write failed"), "{message}");
+    assert_eq!(state.status_msg_line_styles, [StatusMessageStyle::Error]);
 }
 
 #[test]
@@ -5375,7 +5397,7 @@ fn explorer_write_recursively_deletes_non_empty_directory_after_confirmation() {
     assert!(msg.contains("nested/"));
     assert!(msg.contains("nested/child.txt"));
     assert!(msg.contains("\n nested/"));
-    assert!(msg.contains("\npress y"));
+    assert!(msg.contains(&format!("\npress {}", status_key("y"))));
 
     state.apply_input(InputAction::ConfirmExplorerDelete, 80, 24);
     assert!(!doomed_dir.exists());

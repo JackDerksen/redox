@@ -2,14 +2,16 @@ use minui::{Window, cell_width};
 
 use crate::input::{WhichKeyEntry, WhichKeyPopup};
 use crate::ui::widgets::popup::{
-    MousePopup, MouseRect, MouseTarget, PopupMouseLayout, clip_text_to_cells,
+    MousePopup, MouseRect, MouseTarget, PopupChrome, PopupMouseLayout, clip_text_to_cells,
+    draw_popup_frame_with_meta,
 };
 use crate::ui::{STATUS_BAR_HEIGHT_CELLS, UiStyle};
 
 // Credit to https://github.com/folke/which-key.nvim for the inspiration here.
 
 const HORIZONTAL_MARGIN: u16 = 1;
-const HEADER_ROWS: usize = 1;
+/// Columns between the frame and the entries on either side.
+const CONTENT_PADDING: u16 = 1;
 const MAX_COLUMNS: usize = 3;
 const MIN_COLUMN_WIDTH: usize = 28;
 const MAX_BODY_ROWS: usize = 9;
@@ -44,16 +46,18 @@ pub(crate) fn draw_which_key_popup(
         return Ok(None);
     }
 
-    let columns = ((width.saturating_sub(2) as usize) / MIN_COLUMN_WIDTH)
+    let inner_w = width.saturating_sub(2);
+    let content_width = inner_w.saturating_sub(CONTENT_PADDING * 2) as usize;
+    let columns = (content_width / MIN_COLUMN_WIDTH)
         .clamp(1, MAX_COLUMNS)
         .min(popup.entries.len());
     let available_body_rows = (text_bottom as usize)
-        .saturating_sub(HEADER_ROWS)
+        .saturating_sub(2)
         .clamp(1, MAX_BODY_ROWS);
     let capacity = columns.saturating_mul(available_body_rows);
     let entries = visible_entries(&popup.entries, capacity);
     let body_rows = entries.len().div_ceil(columns).max(1);
-    let height = (HEADER_ROWS + body_rows) as u16;
+    let height = body_rows as u16 + 2;
     let x = HORIZONTAL_MARGIN;
     let y = text_bottom.saturating_sub(height);
     let layout = WhichKeyLayout {
@@ -62,40 +66,34 @@ pub(crate) fn draw_which_key_popup(
         width,
         height,
     };
-    let mut mouse = PopupMouseLayout::new(MousePopup::WhichKey);
-    mouse.frames.push(MouseRect {
+    // The keys typed so far title the frame; the ellipsis says more can follow.
+    let title = format!("{} …", popup.prefix);
+    let frame = draw_popup_frame_with_meta(
+        window,
         x,
         y,
-        width,
-        height,
-    });
-
-    let fill = style.which_key.text;
-    let blank = " ".repeat(width as usize);
-    for row in 0..height {
-        window.write_str_styled(y + row, x, &blank, fill.into())?;
-        window.write_str_styled(y + row, x, "▌", style.which_key.edge.into())?;
-    }
-
-    let header = format!(" {} …", popup.prefix);
-    let header = clip_text_to_cells(&header, width.saturating_sub(2) as usize);
-    window.write_str_styled(
-        y,
-        x.saturating_add(1),
-        &header,
-        minui::Style::from(style.which_key.prefix),
+        inner_w,
+        body_rows as u16,
+        &title,
+        None,
+        PopupChrome::new(
+            style.which_key.edge,
+            style.which_key.prefix,
+            style.which_key.text,
+        ),
     )?;
+    let mut mouse = PopupMouseLayout::new(MousePopup::WhichKey);
+    mouse.add_frame(frame);
 
-    let content_width = width.saturating_sub(2) as usize;
     let column_width = (content_width / columns).max(1);
     let key_widths = column_key_widths(&entries, body_rows, column_width);
     for (index, entry) in entries.iter().enumerate() {
         let column = index / body_rows;
         let row = index % body_rows;
         let entry_x = x
-            .saturating_add(2)
+            .saturating_add(1 + CONTENT_PADDING)
             .saturating_add((column.saturating_mul(column_width)) as u16);
-        let entry_y = y.saturating_add(HEADER_ROWS as u16 + row as u16);
+        let entry_y = y.saturating_add(1 + row as u16);
         if entry.key != "…" {
             mouse.clicks.push((
                 MouseRect {
@@ -145,8 +143,9 @@ fn visible_entries(entries: &[WhichKeyEntry], capacity: usize) -> Vec<WhichKeyEn
     if entries.len() <= capacity {
         return entries.to_vec();
     }
-    if capacity == 0 {
-        return Vec::new();
+    if capacity < 2 {
+        // An overflow row needs a binding beside it to be worth the space.
+        return entries[..capacity].to_vec();
     }
 
     let mut visible = entries[..capacity].to_vec();
@@ -193,4 +192,33 @@ fn draw_entry(
         &description,
         style.which_key.text.into(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(key: &str) -> WhichKeyEntry {
+        WhichKeyEntry {
+            key: key.to_string(),
+            description: format!("{key} action"),
+        }
+    }
+
+    #[test]
+    fn one_row_keeps_a_real_binding() {
+        let entries = [entry("a"), entry("b"), entry("c")];
+        let visible = visible_entries(&entries, 1);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].key, "a");
+    }
+
+    #[test]
+    fn overflow_row_counts_every_hidden_binding() {
+        let entries = [entry("a"), entry("b"), entry("c"), entry("d")];
+        let visible = visible_entries(&entries, 2);
+        assert_eq!(visible[0].key, "a");
+        assert_eq!(visible[1].key, "…");
+        assert_eq!(visible[1].description, "3 more");
+    }
 }

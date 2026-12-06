@@ -358,7 +358,7 @@ impl EditorState {
             return true;
         };
         if let Some(error) = &preview.error {
-            self.set_status(format!("substitute: {error}"));
+            self.set_status_error(format!("substitute: {error}"));
             return true;
         }
         if !preview.replacing {

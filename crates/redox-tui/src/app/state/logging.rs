@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use minui::Event;
 use serde_json::{Value, json};
 
-use super::{EditorMode, EditorState};
+use super::{EditorMode, EditorState, status_key};
 use crate::config::LoggingConfig;
 use crate::input::{InputAction, macro_key_label};
 
@@ -354,7 +354,7 @@ impl EditorState {
 
     pub(crate) fn report_logging_error(&mut self) {
         if let Some(error) = self.event_log.as_mut().and_then(|log| log.error.take()) {
-            self.set_status(error);
+            self.set_status_error(error);
         }
     }
 
@@ -412,7 +412,10 @@ impl EditorState {
 
     pub(super) fn command_log(&mut self, argument: &str) {
         if self.event_log.is_none() {
-            self.set_status("logging is disabled; set [logging] enabled = true in your config");
+            self.set_status(format!(
+                "logging is disabled; set {} in your config",
+                status_key("[logging] enabled = true")
+            ));
             return;
         }
         let note = if argument.starts_with('"') {
@@ -433,7 +436,7 @@ impl EditorState {
         let context = self.log_context();
         match self.event_log.as_mut().unwrap().preserve(&note, context) {
             Ok(path) => self.set_status(format!("log saved: {}", path.display())),
-            Err(error) => self.set_status(format!("could not preserve log: {error}")),
+            Err(error) => self.set_status_error(format!("could not preserve log: {error}")),
         }
     }
 }

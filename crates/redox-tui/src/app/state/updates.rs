@@ -65,7 +65,7 @@ impl EditorState {
                     started_at: Instant::now(),
                 })
             }
-            Err(error) if manual => self.set_status(format!("update check failed: {error}")),
+            Err(error) if manual => self.set_status_error(format!("update check failed: {error}")),
             Err(_) => {}
         }
     }
@@ -111,7 +111,7 @@ impl EditorState {
                     self.set_status(message);
                 }
             }
-            Err(error) if manual => self.set_status(format!("update check failed: {error}")),
+            Err(error) if manual => self.set_status_error(format!("update check failed: {error}")),
             Err(_) => {} // Offline startup stays quiet; :check-update reports failures.
         }
     }

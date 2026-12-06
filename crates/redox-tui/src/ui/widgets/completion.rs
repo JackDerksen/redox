@@ -4,14 +4,16 @@ use crate::ui::widgets::popup::selection_aware_color;
 use std::ops::Range;
 
 use minui::Window;
+use minui::widgets::WindowView;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::app::{CompletionEntry, CompletionPopup};
 use crate::ui::icons::completion_kind_icon;
 use crate::ui::style::SyntaxRole;
 use crate::ui::widgets::popup::{
-    MousePopup, MouseRect, MouseScroll, MouseTarget, PopupChrome, PopupMouseLayout,
-    clip_text_to_cells, draw_popup_frame_at,
+    MousePopup, MouseRect, MouseScroll, MouseTarget, PopupChrome, PopupLayout, PopupMouseLayout,
+    clip_text_to_cells, draw_list_row_background, draw_popup_frame_at, draw_popup_scrollbar,
+    popup_window_view,
 };
 use crate::ui::{STATUS_BAR_HEIGHT_CELLS, UiStyle};
 
@@ -83,7 +85,22 @@ pub(crate) fn draw_completion_popup(
     let mut mouse = PopupMouseLayout::new(MousePopup::Completion);
     mouse.add_frame(frame);
     mouse.scrolls.push((frame.into(), MouseScroll::List));
-    mouse.clicks = draw_entries(window, popup, style, x, y, layout, capacity)?;
+    let (clicks, first) = draw_entries(
+        &mut popup_window_view(window, frame),
+        popup,
+        style,
+        frame,
+        layout,
+        capacity,
+    )?;
+    mouse.clicks = clicks;
+    draw_popup_scrollbar(
+        window,
+        frame,
+        (0, capacity as u16),
+        (first, capacity, popup.entries.len()),
+        style,
+    )?;
     Ok(Some(mouse))
 }
 
@@ -190,19 +207,18 @@ fn completion_kind_display(kind: Option<&str>, icons_enabled: bool) -> Option<&s
     }
 }
 
+/// Draws the visible completions and returns their click targets and the
+/// index of the first one shown.
 fn draw_entries(
-    window: &mut dyn Window,
+    view: &mut WindowView<'_>,
     popup: &CompletionPopup,
     style: &UiStyle,
-    x: u16,
-    y: u16,
+    frame: PopupLayout,
     layout: CompletionLayout,
     capacity: usize,
-) -> minui::Result<Vec<(MouseRect, MouseTarget)>> {
+) -> minui::Result<(Vec<(MouseRect, MouseTarget)>, usize)> {
     let mut clicks = Vec::new();
-    let selected_style = style.finder.selected;
     let entries: &[CompletionEntry] = &popup.entries;
-    let width = layout.width;
     let selected = popup.selected.min(entries.len().saturating_sub(1));
     let start = popup
         .scroll
@@ -213,12 +229,12 @@ fn draw_entries(
 
     for (visible_idx, entry) in entries[start..end].iter().enumerate() {
         let idx = start + visible_idx;
-        let row = y + 1 + visible_idx as u16;
+        let row = visible_idx as u16;
         clicks.push((
             MouseRect {
-                x: x.saturating_add(1),
-                y: row,
-                width: width.saturating_sub(2),
+                x: frame.x.saturating_add(1),
+                y: frame.y.saturating_add(1 + row),
+                width: frame.inner_w,
                 height: 1,
             },
             MouseTarget::Entry {
@@ -227,29 +243,16 @@ fn draw_entries(
             },
         ));
         let is_selected = idx == selected;
-        let kind_style = completion_kind_color(style, entry, is_selected);
-        let dim_style = selection_aware_color(style.finder.dim, selected_style, is_selected);
-        let keyword_style =
-            selection_aware_color(style.completion_keyword, selected_style, is_selected);
-        let match_style =
-            selection_aware_color(style.completion_match, selected_style, is_selected);
-        let marker = if is_selected { "›" } else { " " };
-        if is_selected {
-            window.write_str_styled(
-                row,
-                x + 1,
-                &" ".repeat(width.saturating_sub(2) as usize),
-                selected_style.into(),
-            )?;
-        }
-        window.write_str_styled(row, x + 1, marker, dim_style.into())?;
+        let base = draw_list_row_background(view, row, is_selected, true, style)?;
+        let keyword_style = selection_aware_color(style.completion_keyword, base, is_selected);
+        let match_style = selection_aware_color(style.completion_match, base, is_selected);
 
-        let keyword_x = x + 2 + COMPLETION_SELECTOR_GAP as u16;
+        let keyword_col = 1 + COMPLETION_SELECTOR_GAP as u16;
         let keyword = clip_text_to_cells(&entry.keyword, layout.keyword_width);
         draw_completion_keyword(
-            window,
+            view,
             row,
-            keyword_x,
+            keyword_col,
             &keyword,
             &entry.highlights,
             keyword_style,
@@ -260,17 +263,19 @@ fn draw_entries(
             && let Some(kind) = completion_kind_display(entry.kind.as_deref(), style.icons_enabled)
         {
             let kind = clip_text_to_cells(kind, layout.kind_width);
-            let kind_x = x + width
-                .saturating_sub(1 + COMPLETION_TRAILING_PADDING as u16 + layout.kind_width as u16);
-            window.write_str_styled(row, kind_x, &kind, kind_style.into())?;
+            let kind_col = frame
+                .inner_w
+                .saturating_sub(COMPLETION_TRAILING_PADDING as u16 + layout.kind_width as u16);
+            let kind_style = completion_kind_color(style, entry, base);
+            view.write_str_styled(row, kind_col, &kind, kind_style.into())?;
         }
     }
 
-    Ok(clicks)
+    Ok((clicks, start))
 }
 
 fn draw_completion_keyword(
-    window: &mut dyn Window,
+    window: &mut WindowView<'_>,
     row: u16,
     start_col: u16,
     keyword: &str,
@@ -316,14 +321,22 @@ fn draw_completion_keyword(
     Ok(())
 }
 
-fn completion_kind_color(style: &UiStyle, entry: &CompletionEntry, is_selected: bool) -> TextStyle {
-    let role = completion_keyword_role(entry.kind.as_deref());
-    let color = style.syntax.color_for(role);
-    if is_selected {
-        color.selected(style.finder.selected)
+/// Icons take their kind's syntax colour; spelled-out kinds stay muted.
+fn completion_kind_color(style: &UiStyle, entry: &CompletionEntry, base: TextStyle) -> TextStyle {
+    let color = if style.icons_enabled
+        && entry
+            .kind
+            .as_deref()
+            .and_then(completion_kind_icon)
+            .is_some()
+    {
+        style
+            .syntax
+            .color_for(completion_keyword_role(entry.kind.as_deref()))
     } else {
-        color.with_colors(color.fg, style.finder.text.bg)
-    }
+        style.finder.dim
+    };
+    color.with_colors(color.fg, base.bg)
 }
 
 fn completion_keyword_role(kind: Option<&str>) -> SyntaxRole {

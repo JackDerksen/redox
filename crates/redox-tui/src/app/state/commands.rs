@@ -4,7 +4,7 @@ use std::process::{Command, Stdio};
 
 use redox_core::{BufferId, BufferKind, Pos, Selection, TextBuffer};
 
-use super::{EditorMode, EditorState, SplitAxis, calculator};
+use super::{EditorMode, EditorState, SplitAxis, StatusMessageStyle, calculator, status_key};
 use crate::input::InputAction;
 use crate::ui::STATUS_BAR_HEIGHT_ROWS;
 use crate::ui::icons;
@@ -25,7 +25,7 @@ const COMMANDS: &[CommandDefinition] = &[
         run: |state, argument| {
             match state.input.show_which_key(state.mode, argument) {
                 Ok(()) => state.clear_status(),
-                Err(error) => state.set_status(error.to_string()),
+                Err(error) => state.set_status_error(error.to_string()),
             }
             state.request_redraw();
         },
@@ -80,7 +80,7 @@ const COMMANDS: &[CommandDefinition] = &[
         editor_context: |_, _| false,
         run: |state, _| {
             if let Err(error) = state.terminal.toggle(state.session.launch_dir()) {
-                state.set_status(format!("could not open terminal: {error:#}"));
+                state.set_status_error(format!("could not open terminal: {error:#}"));
             }
         },
     },
@@ -258,7 +258,7 @@ const COMMANDS: &[CommandDefinition] = &[
             if argument.is_empty() {
                 state.set_status("usage: lsp list|status");
             } else {
-                state.set_status(format!("unknown lsp command: {argument}"));
+                state.set_status_error(format!("unknown lsp command: {argument}"));
             }
         },
     },
@@ -301,7 +301,7 @@ const COMMANDS: &[CommandDefinition] = &[
                 if state.close_active_surface_buffer() {
                     state.clear_status();
                 } else {
-                    state.set_status("cannot close the last buffer");
+                    state.set_status_error("cannot close the last buffer");
                 }
             } else if state.has_unsaved_changes() {
                 state.set_status(state.unsaved_changes_quit_message());
@@ -638,7 +638,7 @@ impl EditorState {
         let calculation = match calculator::expression(&cmd_raw).map(calculator::evaluate) {
             Some(Ok(result)) => Some(result),
             Some(Err(error)) => {
-                self.set_status(format!("calculator: {error}"));
+                self.set_status_error(format!("calculator: {error}"));
                 return;
             }
             None => None,
@@ -661,7 +661,7 @@ impl EditorState {
 
         if let Some(result) = calculation {
             if !self.close_active_surfaces_for_command() {
-                self.set_status("cannot return to an editor buffer");
+                self.set_status_error("cannot return to an editor buffer");
                 return;
             }
             if !self.ensure_active_fully_loaded_for_edit_or_save() {
@@ -679,11 +679,11 @@ impl EditorState {
         let arg = parts.next().map(str::trim).unwrap_or("");
 
         let Some(definition) = resolve_command(cmd, arg) else {
-            self.set_status(format!("unknown command: {cmd_raw}"));
+            self.set_status_error(format!("unknown command: {cmd_raw}"));
             return;
         };
         if (definition.editor_context)(self, arg) && !self.close_active_surfaces_for_command() {
-            self.set_status("cannot return to an editor buffer");
+            self.set_status_error("cannot return to an editor buffer");
             return;
         }
         (definition.run)(self, arg);
@@ -705,7 +705,7 @@ impl EditorState {
     fn command_goto_line(&mut self, line_number: usize) {
         let previous_cursor = self.active_cursor_pos();
         if !self.close_active_surfaces_for_command() {
-            self.set_status("cannot return to an editor buffer");
+            self.set_status_error("cannot return to an editor buffer");
             return;
         }
         if !self.ensure_active_fully_loaded_for_edit_or_save() {
@@ -805,7 +805,7 @@ impl EditorState {
             match self.session.open_file(PathBuf::from(path_arg)) {
                 Ok(id) => id,
                 Err(error) => {
-                    self.set_status(format!("open failed: {error}"));
+                    self.set_status_error(format!("open failed: {error}"));
                     return;
                 }
             }
@@ -841,7 +841,7 @@ impl EditorState {
                 self.clear_status();
             }
             Err(error) => {
-                self.set_status(format!("open failed: {error}"));
+                self.set_status_error(format!("open failed: {error}"));
             }
         }
     }
@@ -859,12 +859,12 @@ impl EditorState {
                 self.mark_git_repo_statuses_stale();
                 match self.notify_active_lsp_did_save() {
                     Ok(()) => self.set_status("reloaded from disk"),
-                    Err(error) => self.set_status(format!(
-                        "reloaded from disk (diagnostics refresh failed: {error})"
+                    Err(error) => self.set_status_error(format!(
+                        "diagnostics refresh failed: {error} (reloaded anyway)"
                     )),
                 }
             }
-            Err(error) => self.set_status(format!("reload failed: {error}")),
+            Err(error) => self.set_status_error(format!("reload failed: {error}")),
         }
     }
 
@@ -941,7 +941,7 @@ impl EditorState {
                 let _ = self.session.activate(id);
                 self.finish_buffer_switch(id);
             }
-            Err(error) => self.set_status(error),
+            Err(error) => self.set_status_error(error),
         }
     }
 
@@ -949,12 +949,15 @@ impl EditorState {
         let id = match self.resolve_buffer(argument) {
             Ok(id) => id,
             Err(error) => {
-                self.set_status(error);
+                self.set_status_error(error);
                 return;
             }
         };
         if self.session.meta(id).is_some_and(|meta| meta.dirty) && !force {
-            self.set_status("buffer has unsaved changes; write it or use :bd! to discard them");
+            self.set_status(format!(
+                "buffer has unsaved changes; write it or use {} to discard them",
+                status_key(":bd!")
+            ));
             return;
         }
         if self.tab_is_pinned(id) && !force {
@@ -966,7 +969,7 @@ impl EditorState {
             return;
         }
         if !self.close_active_surfaces_for_command() {
-            self.set_status("cannot return to an editor buffer");
+            self.set_status_error("cannot return to an editor buffer");
             return;
         }
         let focused = self.active_pane;
@@ -1012,7 +1015,7 @@ impl EditorState {
             self.undo_history_load_attempted.remove(&id);
             self.finish_buffer_switch(self.session.active_id());
         } else {
-            self.set_status("cannot delete buffer");
+            self.set_status_error("cannot delete buffer");
         }
     }
 
@@ -1137,6 +1140,7 @@ impl EditorState {
         let summaries = self.session.summaries();
         let mut written = 0;
         let mut all_saved = true;
+        let mut failed = false;
         let mut messages = Vec::new();
         for summary in summaries
             .iter()
@@ -1150,6 +1154,9 @@ impl EditorState {
             }
             if let Some(message) = self.status_msg.as_deref() {
                 messages.push(format!("{}: {message}", summary.display_name));
+                failed |= self
+                    .status_msg_line_styles
+                    .contains(&StatusMessageStyle::Error);
             }
         }
 
@@ -1171,6 +1178,8 @@ impl EditorState {
                 1 => "written 1 buffer".to_string(),
                 _ => format!("written {written} buffers"),
             });
+        } else if failed {
+            self.set_status_error(messages.join("\n"));
         } else {
             self.set_status(messages.join("\n"));
         }
@@ -1211,7 +1220,7 @@ impl EditorState {
         };
         if let Err(error) = saved {
             self.log_event("write_failed", serde_json::Value::Null);
-            self.set_status(format!("write failed: {error}"));
+            self.set_status_error(format!("write failed: {error}"));
             return false;
         }
         self.log_event("file_written", serde_json::Value::Null);
@@ -1232,9 +1241,9 @@ impl EditorState {
                 // The file was saved, so diagnostics must still see it when formatting fails.
                 let _ = self.notify_active_lsp_did_save();
                 match self.persist_active_undo_history() {
-                    Ok(()) => self.set_status(format!("written (format failed: {error})")),
-                    Err(history_error) => self.set_status(format!(
-                        "written (format failed: {error}; undo history save failed: {history_error})"
+                    Ok(()) => self.set_status_error(format!("format failed: {error} (written anyway)")),
+                    Err(history_error) => self.set_status_error(format!(
+                        "format failed: {error}\nundo history save failed: {history_error}\n(written anyway)"
                     )),
                 }
                 return true;
@@ -1252,13 +1261,13 @@ impl EditorState {
         match (history_result, lsp_result) {
             (Ok(()), Ok(())) => self.confirm_active_save(),
             (Err(error), Ok(())) => {
-                self.set_status(format!("written (undo history save failed: {error})"))
+                self.set_status_error(format!("undo history save failed: {error} (written anyway)"))
             }
             (Ok(()), Err(error)) => {
-                self.set_status(format!("written (LSP save sync failed: {error})"))
+                self.set_status_error(format!("LSP save sync failed: {error} (written anyway)"))
             }
-            (Err(history_error), Err(lsp_error)) => self.set_status(format!(
-                "written (undo history save failed: {history_error}; LSP save sync failed: {lsp_error})"
+            (Err(history_error), Err(lsp_error)) => self.set_status_error(format!(
+                "undo history save failed: {history_error}\nLSP save sync failed: {lsp_error}\n(written anyway)"
             )),
         }
         true
@@ -1430,7 +1439,11 @@ impl EditorState {
     }
 
     pub(super) fn unsaved_changes_quit_message(&self) -> String {
-        format!("{} (use :q! to quit)", self.unsaved_changes_message())
+        format!(
+            "{} (use {} to quit)",
+            self.unsaved_changes_message(),
+            status_key(":q!")
+        )
     }
 }
 

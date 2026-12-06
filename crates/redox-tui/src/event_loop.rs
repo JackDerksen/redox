@@ -105,7 +105,7 @@ pub(crate) fn handle_editor_event(
             return !state.should_quit;
         }
         Err(error) => {
-            state.set_status(format!("terminal: {error:#}"));
+            state.set_status_error(format!("terminal: {error:#}"));
             return !state.should_quit;
         }
         Ok(false) => {}
@@ -127,6 +127,7 @@ pub(crate) fn handle_editor_event_inner(
         if let Some(key) = state.mouse.pending_key.take() {
             return handle_editor_event_inner(state, clipboard, key);
         }
+        copy_pending_to_system_clipboard(state, clipboard);
         return !state.should_quit;
     }
     // Terminals with enhanced keyboard reporting send `y` as a key with
@@ -214,28 +215,37 @@ fn handle_editor_key(
         InputAction::PasteSystemClipboard => match clipboard.as_mut() {
             Some(system_clipboard) => match system_clipboard.paste() {
                 Ok(text) => state.apply_input(InputAction::PasteSystemClipboardText(text), w, h),
-                Err(error) => state.set_status(format!("clipboard paste failed: {error}")),
+                Err(error) => state.set_status_error(format!("clipboard paste failed: {error}")),
             },
-            None => state.set_status("system clipboard unavailable"),
+            None => state.set_status_error("system clipboard unavailable"),
         },
         action => state.apply_input(action, w, h),
     }
-    if let Some(text) = state.take_pending_system_clipboard() {
-        match clipboard.as_mut() {
-            Some(system_clipboard) => {
-                if let Err(error) = system_clipboard.copy(&text) {
-                    state.set_status(format!("clipboard copy failed: {error}"));
-                } else {
-                    state.confirm_yank("yanked to system clipboard");
-                }
-            }
-            None => {
-                state.set_status("system clipboard unavailable");
-            }
-        }
-    }
+    copy_pending_to_system_clipboard(state, clipboard);
 
     !state.should_quit
+}
+
+/// Copies what the event left for the system clipboard.
+fn copy_pending_to_system_clipboard(state: &mut EditorState, clipboard: &mut Option<Clipboard>) {
+    let Some(text) = state.take_pending_system_clipboard() else {
+        return;
+    };
+    let message = state.take_pending_clipboard_message();
+    match clipboard.as_mut() {
+        Some(system_clipboard) => {
+            if let Err(error) = system_clipboard.copy(&text) {
+                state.set_status_error(format!("clipboard copy failed: {error}"));
+            } else if let Some(message) = message {
+                state.set_status(message);
+            } else {
+                state.confirm_yank("yanked to system clipboard");
+            }
+        }
+        None => {
+            state.set_status_error("system clipboard unavailable");
+        }
+    }
 }
 
 pub(crate) fn install_keyboard_bindings(
@@ -306,7 +316,7 @@ pub(crate) fn open_runtime_config(
         .filter(|parent| !parent.as_os_str().is_empty())
         && let Err(error) = std::fs::create_dir_all(parent)
     {
-        state.set_status(format!(
+        state.set_status_error(format!(
             "cannot create configuration directory {}: {error}",
             parent.display()
         ));
@@ -387,7 +397,7 @@ pub(crate) fn reload_runtime_config(
             None => state
                 .set_status("configuration reloaded with built-in defaults (no config file found)"),
         },
-        Err(error) => state.set_status(format!("configuration reload failed: {error:#}")),
+        Err(error) => state.set_status_error(format!("configuration reload failed: {error:#}")),
     }
 }
 
@@ -412,7 +422,7 @@ pub(crate) fn apply_runtime_colorscheme(
             *theme_override = Some(name);
             state.set_status(format!("colorscheme set to {active_theme}"));
         }
-        Err(error) => state.set_status(error.to_string()),
+        Err(error) => state.set_status_error(error.to_string()),
     }
 }
 
@@ -466,6 +476,12 @@ pub(crate) fn decode_editor_input(
             state.request_redraw();
             Event::Unknown
         }
+        crossterm::event::Event::FocusGained => {
+            // Files and commits may have changed in another program.
+            state.mark_git_repo_statuses_stale();
+            state.request_redraw();
+            Event::Unknown
+        }
         crossterm::event::Event::Paste(text) => Event::Paste(text),
         crossterm::event::Event::Resize(width, height) => Event::Resize { width, height },
         _ => Event::Unknown,
@@ -478,7 +494,14 @@ pub(crate) fn read_editor_input(
     timeout: Option<Duration>,
 ) -> minui::Result<Option<Event>> {
     if state.terminal.is_focused() {
-        state.terminal.read_input(window, &mut state.input, timeout)
+        let event = state
+            .terminal
+            .read_input(window, &mut state.input, timeout)?;
+        if state.terminal.take_focus_gained() {
+            state.mark_git_repo_statuses_stale();
+            state.request_redraw();
+        }
+        Ok(event)
     } else {
         if let Some(timeout) = timeout
             && !crossterm::event::poll(timeout)?

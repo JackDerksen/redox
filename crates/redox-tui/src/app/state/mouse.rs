@@ -266,6 +266,11 @@ impl EditorState {
                         .popups
                         .iter()
                         .any(|popup| self.mouse_popup_is_active(popup.kind))
+                    // A panel drawn over the code in zen hides the dividers beneath it.
+                    && ![self.mouse.chrome.sidebar, self.mouse.chrome.undo_tree]
+                        .into_iter()
+                        .flatten()
+                        .any(|area| area.contains(x, y))
                     && x >= self.mouse.origin
                     && x < self.mouse.origin.saturating_add(self.mouse.width)
                     && y >= self.mouse.top
@@ -787,6 +792,19 @@ impl EditorState {
                     self.click_mouse_popup(kind, &target, activate);
                 } else {
                     self.mouse.last_click = None;
+                }
+            }
+            Event::MouseClick {
+                button: MouseButton::Right,
+                x,
+                y,
+            } => {
+                self.mouse.last_click = None;
+                let hit = x
+                    .checked_sub(self.mouse.origin)
+                    .and_then(|x| popup.hit_click(x, y));
+                if let Some(Some(MouseTarget::Link(url))) = hit {
+                    self.copy_about_link(&url);
                 }
             }
             Event::MouseScroll { x, y, delta } | Event::MouseScrollHorizontal { x, y, delta } => {

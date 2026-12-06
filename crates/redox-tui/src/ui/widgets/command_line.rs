@@ -6,12 +6,14 @@ use crate::app::{EditorMode, EditorState};
 use crate::ui::icons::{PopupKind, popup_title};
 use crate::ui::widgets::popup::{
     MousePopup, MouseRect, PopupChrome, PopupLayout, PopupMouseLayout, anchored_popup_origin,
-    clip_text_to_cells, draw_popup_frame_at, popup_inner_size, popup_window_view,
+    clip_text_to_cells, draw_popup_frame_with_meta, popup_inner_size, popup_window_view,
 };
 use crate::ui::{STATUS_BAR_HEIGHT_CELLS, UiStyle};
 
 const COMMAND_PROMPT: &str = "❯";
 const COMMAND_TITLE: &str = "Command";
+const SUBSTITUTE_TITLE: &str = "Substitute";
+const CONFIRM_TITLE: &str = "Confirm substitution";
 const SEARCH_PROMPT: &str = "/";
 const SEARCH_TITLE: &str = "Search";
 const COMMAND_TAB_POLICY: TabPolicy = TabPolicy::Fixed(4);
@@ -64,34 +66,38 @@ fn draw_command_line_popup_after(
 ) -> minui::Result<Option<PopupMouseLayout>> {
     let substitution = state.substitute_preview();
     let confirmation = state.substitute_confirmation_prompt();
-    let command_title = if confirmation.is_some() {
-        "Confirm substitution".to_owned()
+    let (command_title, command_meta) = if confirmation.is_some() {
+        (CONFIRM_TITLE, None)
     } else {
-        substitution.map_or_else(
-            || COMMAND_TITLE.to_owned(),
-            |preview| format!("Substitute: {} matches", preview.match_count()),
-        )
+        substitution.map_or((COMMAND_TITLE, None), |preview| {
+            (
+                SUBSTITUTE_TITLE,
+                Some(match preview.match_count() {
+                    1 => "1 match".to_owned(),
+                    count => format!("{count} matches"),
+                }),
+            )
+        })
     };
-    let (title, prompt) = match state.mode {
+    let (title, prompt, meta) = match state.mode {
         EditorMode::Command => (
-            popup_title(PopupKind::Command, &command_title, style.icons_enabled),
+            popup_title(PopupKind::Command, command_title, style.icons_enabled),
             COMMAND_PROMPT,
+            command_meta.map(|meta| (meta, style.finder.dim)),
         ),
-        EditorMode::Search => (
-            popup_title(
-                PopupKind::Search,
-                &{
-                    let (active, total) = state.search_match_position();
-                    if state.search_error().is_some() {
-                        format!("{SEARCH_TITLE}: invalid regex")
-                    } else {
-                        format!("{SEARCH_TITLE} {active}/{total} matches")
-                    }
-                },
-                style.icons_enabled,
-            ),
-            SEARCH_PROMPT,
-        ),
+        EditorMode::Search => {
+            let (active, total) = state.search_match_position();
+            let meta = if state.search_error().is_some() {
+                ("invalid".to_owned(), style.command_line.error)
+            } else {
+                (format!("{active}/{total}"), style.finder.dim)
+            };
+            (
+                popup_title(PopupKind::Search, SEARCH_TITLE, style.icons_enabled),
+                SEARCH_PROMPT,
+                Some(meta),
+            )
+        }
         _ => return Ok(None),
     };
 
@@ -142,7 +148,16 @@ fn draw_command_line_popup_after(
     if searching {
         chrome.title = style.command_line.inactive_title;
     }
-    let layout = draw_popup_frame_at(window, x, y, inner_w, inner_h, &title, chrome)?;
+    let layout = draw_popup_frame_with_meta(
+        window,
+        x,
+        y,
+        inner_w,
+        inner_h,
+        &title,
+        meta.as_ref().map(|(text, style)| (text.as_str(), *style)),
+        chrome,
+    )?;
     let mut mouse = PopupMouseLayout::new(if searching {
         MousePopup::Search
     } else {

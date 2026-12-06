@@ -11,13 +11,13 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::super::StatusMessageStyle;
 use super::super::explorer::{
     AppliedExplorerChanges, AppliedExplorerEntryChange, AppliedExplorerRename,
     DELETE_TARGET_DISPLAY_LIMIT, DELETE_TARGET_SCAN_LIMIT, ExplorerUndoStep, create_dirs,
     is_real_directory, move_entry, normalize_explorer_entry_name, roll_back_explorer_steps,
     same_filesystem_entry,
 };
+use super::super::{StatusMessageStyle, status_key};
 use super::SidebarEntry;
 use super::tree::ShapeLine;
 
@@ -600,7 +600,10 @@ pub(crate) fn delete_confirmation_lines(
             ));
         }
     }
-    lines.push(("press y".to_string(), StatusMessageStyle::Dim));
+    lines.push((
+        format!("press {}", status_key("y")),
+        StatusMessageStyle::Dim,
+    ));
     lines
 }
 
@@ -960,7 +963,7 @@ mod tests {
                 " docs/",
                 "and 1 move:",
                 " docs/guide.md -> guide.md",
-                "press y"
+                &format!("press {}", status_key("y"))
             ]
         );
     }

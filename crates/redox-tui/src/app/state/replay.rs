@@ -5,7 +5,7 @@ use redox_core::{
     VisualModeKind,
 };
 
-use super::{EditorMode, EditorState};
+use super::{EditorMode, EditorState, status_key};
 use crate::input::{InputAction, InsertKind, OperatorTarget, TextObjectOperator};
 
 const MAX_PLAYBACK_ACTIONS: usize = 10_000;
@@ -161,7 +161,11 @@ impl EditorState {
             }
             InputAction::StartMacroRecording { register } => {
                 if register == "@" {
-                    self.set_status("@ is reserved for @@ (play the last macro)");
+                    self.set_status_error(format!(
+                        "{} is reserved for {} (play the last macro)",
+                        status_key("@"),
+                        status_key("@@")
+                    ));
                     return;
                 }
                 if self.mode == EditorMode::Normal && !register.is_empty() && self.replay.depth == 0
@@ -429,7 +433,7 @@ impl EditorState {
                 actions.push(InputAction::SetMode(EditorMode::Normal));
                 self.play_actions(&actions, 1, None, width, height);
             } else {
-                self.set_status("repeat count exceeds replay limit");
+                self.set_status_error("repeat count exceeds replay limit");
             }
         } else {
             self.play_actions(
@@ -545,7 +549,7 @@ impl EditorState {
                     .failure
                     .take()
                     .unwrap_or_else(|| "playback stopped: replay limit reached".to_string());
-                self.set_status(message);
+                self.set_status_error(message);
             }
         }
     }

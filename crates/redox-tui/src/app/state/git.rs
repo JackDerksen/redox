@@ -12,6 +12,11 @@ use tempfile::NamedTempFile;
 
 const DIRTY_REFRESH_INTERVAL: Duration = Duration::from_millis(200);
 const REPO_DISCOVERY_INTERVAL: Duration = Duration::from_secs(1);
+/// How often a shown repository is checked for changes made outside Redox.
+const REPO_CHANGE_CHECK_INTERVAL: Duration = Duration::from_millis(500);
+/// Files in the Git directory that change with commits, staging, checkouts,
+/// resets, merges, and stashes.
+const REPO_SIGNATURE_FILES: [&str; 3] = ["index", "HEAD", "logs/HEAD"];
 const REPO_STATUS_WORKERS: usize = 2;
 const REPO_STATUS_QUEUE_BOUND: usize = 64;
 
@@ -111,6 +116,9 @@ pub struct GitState {
     diff_job_tx: SyncSender<GitDiffJob>,
     next_diff_request: u64,
     base_generation: u64,
+    /// Counts requests to read file statuses again, so a read already under
+    /// way when one arrives does not count as fresh.
+    repo_status_generation: u64,
     diff_rx: Receiver<GitDiffResult>,
     changed: bool,
 }
@@ -137,6 +145,36 @@ struct GitRepoStatusCacheEntry {
     file_statuses: HashMap<PathBuf, GitFileStatusKind>,
     directory_statuses: HashMap<PathBuf, GitFileStatusKind>,
     stale: bool,
+    watch: Option<RepoWatch>,
+    next_change_check: Instant,
+}
+
+/// The Git directory's files as they were when the statuses were read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RepoWatch {
+    git_dir: PathBuf,
+    signature: RepoSignature,
+}
+
+impl RepoWatch {
+    fn read(git_dir: PathBuf) -> Self {
+        let signature = repo_signature(&git_dir);
+        Self { git_dir, signature }
+    }
+
+    fn changed(&self) -> bool {
+        repo_signature(&self.git_dir) != self.signature
+    }
+}
+
+/// Each signature file's size and modification time.
+type RepoSignature = [Option<(u64, SystemTime)>; REPO_SIGNATURE_FILES.len()];
+
+fn repo_signature(git_dir: &Path) -> RepoSignature {
+    REPO_SIGNATURE_FILES.map(|name| {
+        let metadata = std::fs::metadata(git_dir.join(name)).ok()?;
+        Some((metadata.len(), metadata.modified().ok()?))
+    })
 }
 
 #[derive(Debug)]
@@ -144,11 +182,14 @@ struct GitRepoStatusResult {
     requested_dir: PathBuf,
     repo_root: Option<PathBuf>,
     statuses: Option<RepoStatuses>,
+    watch: Option<RepoWatch>,
+    generation: u64,
 }
 
 struct GitRepoStatusJob {
     dir: PathBuf,
     tx: Sender<GitRepoStatusResult>,
+    generation: u64,
 }
 
 #[derive(Debug)]
@@ -189,6 +230,7 @@ impl Default for GitState {
             diff_job_tx,
             next_diff_request: 0,
             base_generation: 0,
+            repo_status_generation: 0,
             diff_rx,
             changed: false,
         }
@@ -230,6 +272,13 @@ impl GitState {
             entry.stale = true;
         }
         self.known_repo_dirs.clear();
+        self.mark_repo_file_statuses_stale();
+    }
+
+    /// Reads file statuses again, as when files may have changed outside
+    /// Redox, leaving open buffers' diffs alone.
+    pub(super) fn mark_repo_file_statuses_stale(&mut self) {
+        self.repo_status_generation = self.repo_status_generation.wrapping_add(1);
         for entry in self.repo_status_cache.values_mut() {
             entry.stale = true;
         }
@@ -260,6 +309,15 @@ impl GitState {
             .then_some(known.next_discovery_check)
     }
 
+    /// When the repository holding `dir` is next checked for commits and
+    /// staging done outside Redox.
+    pub(super) fn repo_change_deadline(&self, dir: &Path) -> Option<Instant> {
+        let root = self.known_repo_dirs.get(dir)?.root.as_ref()?;
+        let entry = self.repo_status_cache.get(root)?;
+        (entry.watch.is_some() && !entry.stale && !self.pending_repo_status_dirs.contains(dir))
+            .then_some(entry.next_change_check)
+    }
+
     pub fn refresh_repo_status_for_dir(&mut self, dir: &Path, now: Instant) {
         self.drain_repo_status_results();
 
@@ -283,15 +341,21 @@ impl GitState {
                         return;
                     }
                 }
-                Some(root)
-                    if self
+                Some(root) => {
+                    if let Some(entry) = self
                         .repo_status_cache
-                        .get(root)
-                        .is_some_and(|entry| !entry.stale) =>
-                {
-                    return;
+                        .get_mut(root)
+                        .filter(|entry| !entry.stale)
+                    {
+                        if now < entry.next_change_check {
+                            return;
+                        }
+                        entry.next_change_check = now + REPO_CHANGE_CHECK_INTERVAL;
+                        if !entry.watch.as_ref().is_some_and(RepoWatch::changed) {
+                            return;
+                        }
+                    }
                 }
-                Some(_) => {}
             }
         }
 
@@ -299,6 +363,7 @@ impl GitState {
         match self.repo_status_job_tx.try_send(GitRepoStatusJob {
             dir: dir.clone(),
             tx,
+            generation: self.repo_status_generation,
         }) {
             Ok(()) => {
                 self.pending_repo_status_dirs.insert(dir);
@@ -403,12 +468,17 @@ impl GitState {
                 }
                 continue;
             };
+            // Statuses read before the latest request to read them again are
+            // shown, but read again on the next check.
+            let stale = result.generation != self.repo_status_generation;
             self.repo_status_cache.insert(
                 repo_root,
                 GitRepoStatusCacheEntry {
                     file_statuses,
                     directory_statuses,
-                    stale: false,
+                    stale,
+                    watch: result.watch,
+                    next_change_check: Instant::now() + REPO_CHANGE_CHECK_INTERVAL,
                 },
             );
             self.repo_status_revision = self.repo_status_revision.wrapping_add(1);
@@ -454,10 +524,21 @@ fn start_repo_status_workers() -> SyncSender<GitRepoStatusJob> {
                 };
 
                 let result = load_repo_statuses_for_dir(&job.dir);
-                let _ = job.tx.send(GitRepoStatusResult {
-                    requested_dir: job.dir,
-                    repo_root: result.as_ref().map(|(repo_root, _)| repo_root.clone()),
-                    statuses: result.map(|(_, statuses)| statuses),
+                let _ = job.tx.send(match result {
+                    Some((repo_root, watch, statuses)) => GitRepoStatusResult {
+                        requested_dir: job.dir,
+                        repo_root: Some(repo_root),
+                        statuses: Some(statuses),
+                        watch,
+                        generation: job.generation,
+                    },
+                    None => GitRepoStatusResult {
+                        requested_dir: job.dir,
+                        repo_root: None,
+                        statuses: None,
+                        watch: None,
+                        generation: job.generation,
+                    },
                 });
             }
         });
@@ -466,15 +547,23 @@ fn start_repo_status_workers() -> SyncSender<GitRepoStatusJob> {
     tx
 }
 
-fn load_repo_statuses_for_dir(dir: &Path) -> Option<(PathBuf, RepoStatuses)> {
-    let repo_root_raw = git_stdout(dir, &["rev-parse", "--show-toplevel"])?;
-    let repo_root = PathBuf::from(repo_root_raw.trim());
+fn load_repo_statuses_for_dir(dir: &Path) -> Option<(PathBuf, Option<RepoWatch>, RepoStatuses)> {
+    let paths = git_stdout(dir, &["rev-parse", "--show-toplevel", "--git-dir"])?;
+    let mut lines = paths.lines();
+    let repo_root = PathBuf::from(lines.next()?.trim());
+    // Read before the status, so a change made while it runs shows next time.
+    let watch = lines
+        .next()
+        .map(|git_dir| RepoWatch::read(dir.join(git_dir.trim())));
     let statuses = load_repo_statuses(&repo_root)?;
-    Some((repo_root, statuses))
+    Some((repo_root, watch, statuses))
 }
 
 fn load_repo_statuses(repo_root: &Path) -> Option<RepoStatuses> {
+    // Without optional locks, the status neither writes the index nor holds
+    // its lock against the user's own Git commands.
     let output = Command::new("git")
+        .arg("--no-optional-locks")
         .arg("-C")
         .arg(repo_root)
         .args(["status", "--porcelain=v1", "-z", "--untracked-files=all"])
@@ -1202,6 +1291,30 @@ mod tests {
     }
 
     #[test]
+    fn statuses_read_before_a_refresh_request_are_read_again() {
+        let mut state = GitState::default();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        state.repo_status_rx = receiver;
+        let root = PathBuf::from("/repo");
+        let result = |generation| super::GitRepoStatusResult {
+            requested_dir: root.clone(),
+            repo_root: Some(root.clone()),
+            statuses: Some(Default::default()),
+            watch: None,
+            generation,
+        };
+        // Focus returns while a read that started earlier is still running.
+        let generation = state.repo_status_generation;
+        state.mark_repo_file_statuses_stale();
+        sender.send(result(generation)).unwrap();
+        state.drain_repo_status_results();
+        assert!(state.repo_status_cache[&root].stale);
+        sender.send(result(state.repo_status_generation)).unwrap();
+        state.drain_repo_status_results();
+        assert!(!state.repo_status_cache[&root].stale);
+    }
+
+    #[test]
     fn parse_git_patch_classifies_added_modified_and_removed_lines() {
         let patch = "\
 diff --git a/old b/new
@@ -1247,6 +1360,8 @@ diff --git a/old b/new
                 file_statuses: HashMap::new(),
                 directory_statuses: HashMap::from([(inner.clone(), GitFileStatusKind::Modified)]),
                 stale: false,
+                watch: None,
+                next_change_check: std::time::Instant::now(),
             },
         );
         state.repo_status_cache.insert(
@@ -1255,6 +1370,8 @@ diff --git a/old b/new
                 file_statuses: HashMap::from([(path.clone(), GitFileStatusKind::Added)]),
                 directory_statuses: HashMap::new(),
                 stale: false,
+                watch: None,
+                next_change_check: std::time::Instant::now(),
             },
         );
 

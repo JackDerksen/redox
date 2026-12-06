@@ -93,7 +93,7 @@ pub fn run() -> anyhow::Result<()> {
         state.open_sidebar(false);
     }
     if let Err(error) = logging_result {
-        state.set_status(format!("could not enable logging: {error}"));
+        state.set_status_error(format!("could not enable logging: {error}"));
     }
 
     crash::install_panic_hook();

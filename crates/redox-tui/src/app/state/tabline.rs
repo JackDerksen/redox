@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use redox_core::{BufferId, BufferKind};
 
-use super::{EditorState, StatusMessageStyle};
+use super::{EditorState, StatusMessageStyle, status_key};
 
 /// Rows the tab bar occupies when shown.
 pub(crate) const TABLINE_HEIGHT_ROWS: u16 = 1;
@@ -129,7 +129,7 @@ impl EditorState {
             return;
         }
         if self.active_buffer_is_surface() && !self.close_active_surfaces_for_command() {
-            self.set_status("cannot return to an editor buffer");
+            self.set_status_error("cannot return to an editor buffer");
             return;
         }
         self.command_buffer(&format!("#{}", id.get()));
@@ -219,7 +219,10 @@ impl EditorState {
         self.set_status_sticky_lines(vec![
             (question.to_string(), StatusMessageStyle::Normal),
             (format!(" {label}"), StatusMessageStyle::Normal),
-            ("press y".to_string(), StatusMessageStyle::Dim),
+            (
+                format!("press {}", status_key("y")),
+                StatusMessageStyle::Dim,
+            ),
         ]);
     }
 
@@ -293,7 +296,7 @@ impl EditorState {
         let saved = match project.load_pinned_tabs() {
             Ok(saved) => saved,
             Err(error) => {
-                self.set_status(format!("could not read pinned tabs: {error}"));
+                self.set_status_error(format!("could not read pinned tabs: {error}"));
                 Vec::new()
             }
         };
@@ -331,7 +334,7 @@ impl EditorState {
             .filter_map(|tab| tab.path)
             .collect();
         if let Err(error) = project.save_pinned_tabs(&pinned) {
-            self.set_status(format!("could not save pinned tabs: {error}"));
+            self.set_status_error(format!("could not save pinned tabs: {error}"));
         }
     }
 

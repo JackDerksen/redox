@@ -27,6 +27,8 @@ pub(crate) struct TerminalPanel {
     window_height: u16,
     preferred_height: Option<u16>,
     minimum_editor_height: u16,
+    /// The window regained focus while the panel read input.
+    focus_gained: std::cell::Cell<bool>,
 }
 
 impl std::fmt::Debug for TerminalPanel {
@@ -55,6 +57,12 @@ impl TerminalPanel {
             .filter(|_| self.visible)?
             .message
             .as_deref()
+    }
+
+    /// Whether the window regained focus since the last call, while the
+    /// panel read input.
+    pub(crate) fn take_focus_gained(&self) -> bool {
+        self.focus_gained.take()
     }
 
     pub(crate) fn is_focused(&self) -> bool {
@@ -381,7 +389,10 @@ impl TerminalPanel {
                 input_state.clear_held_modifiers();
                 Event::Unknown
             }
-            _ => Event::Unknown,
+            event::Event::FocusGained => {
+                self.focus_gained.set(true);
+                Event::Unknown
+            }
         };
         Ok(Some(input))
     }
@@ -949,6 +960,7 @@ alias redox_config_check="printf '__%s__\\n' CONFIG"
                 window_height: 39,
                 preferred_height: None,
                 minimum_editor_height: 4,
+                focus_gained: Default::default(),
             };
             panel.toggle(directory.path()).unwrap();
             let deadline = Instant::now() + Duration::from_secs(5);

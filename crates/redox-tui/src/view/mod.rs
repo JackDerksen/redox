@@ -13,8 +13,9 @@ use std::time::Instant;
 use minui::prelude::{render::Window, widgets::Widget};
 use minui::widgets::WindowView;
 
+use crate::app::state::DockedPanel;
 use crate::app::state::mouse::{ChromeMouse, ChromeRect};
-use crate::app::state::sidebar::SidebarOverlay;
+use crate::app::state::sidebar::PanelOverlay;
 use crate::app::{EditorState, FramePerfSample};
 use crate::config::SidebarPosition;
 use crate::ui::helpers::{PartialWindow, proportional_size};
@@ -82,11 +83,14 @@ pub(crate) fn draw_buffer_view(
         height,
         state.minimum_editor_height(),
     ) {
-        state.set_status(format!("could not resize terminal: {error:#}"));
+        state.set_status_error(format!("could not resize terminal: {error:#}"));
     }
     let editor_height = height.saturating_sub(state.terminal.height(height));
     state.sync_sidebar();
     state.sync_undo_tree();
+    // In zen a panel shows only while it has focus, over the code, so the
+    // centred text never moves.
+    let floating = state.zen.enabled;
     let sidebar_width = state.sidebar_width(viewport_width);
     let docked_left = state.sidebar_position() == SidebarPosition::Left;
     // The undo tree docks opposite the sidebar and takes from what is left.
@@ -105,6 +109,7 @@ pub(crate) fn draw_buffer_view(
     // the code keeps its column whether or not the signs show.
     let sidebar_gap = u16::from(
         !(docked_left
+            && !floating
             && sidebar_width > 0
             && status_bar_drawn
             && left_panes_show_marker_column(
@@ -113,20 +118,27 @@ pub(crate) fn draw_buffer_view(
                 sidebar_height.saturating_sub(tabline_height),
             )),
     );
-    let left_width = if docked_left {
+    let left_width = if floating {
+        0
+    } else if docked_left {
         sidebar_width
     } else if undo_tree_left {
         undo_tree_width
     } else {
         0
     };
-    let editor_x = if docked_left {
+    let editor_x = if docked_left && !floating {
         sidebar_width.saturating_sub(1 - sidebar_gap)
     } else {
         left_width
     };
     // A right sidebar covers the code rather than narrowing the editor.
-    let editor_width = viewport_width - editor_x - if undo_tree_left { 0 } else { undo_tree_width };
+    let right_width = if floating || undo_tree_left {
+        0
+    } else {
+        undo_tree_width
+    };
+    let editor_width = viewport_width - editor_x - right_width;
     let sidebar_x = if docked_left {
         0
     } else {
@@ -137,18 +149,28 @@ pub(crate) fn draw_buffer_view(
     } else {
         viewport_width - undo_tree_width
     };
-    let overlay = (!docked_left && sidebar_width > 0).then_some(SidebarOverlay {
-        width: sidebar_width,
-        height: sidebar_height,
-        skip_rows: tabline_height,
-    });
-    let status_lead = if status_bar_drawn { editor_x } else { 0 };
-    let status_trail = if status_bar_drawn && !undo_tree_left {
-        undo_tree_width
+    let overlay = if sidebar_width > 0 && (floating || !docked_left) {
+        Some(PanelOverlay {
+            panel: DockedPanel::Sidebar,
+            side: PanelSide::from(state.sidebar_position()),
+            width: sidebar_width,
+            height: sidebar_height,
+            skip_rows: tabline_height,
+        })
+    } else if floating && undo_tree_width > 0 {
+        Some(PanelOverlay {
+            panel: DockedPanel::UndoTree,
+            side: state.undo_tree_side(),
+            width: undo_tree_width,
+            height: sidebar_height,
+            skip_rows: tabline_height,
+        })
     } else {
-        0
+        None
     };
-    state.set_sidebar_layout(status_lead, status_trail, overlay);
+    let status_lead = if status_bar_drawn { editor_x } else { 0 };
+    let status_trail = if status_bar_drawn { right_width } else { 0 };
+    state.set_panel_layout(status_lead, status_trail, overlay);
     state.set_mouse_viewport(
         origin + editor_x,
         tabline_height,
@@ -219,28 +241,32 @@ pub(crate) fn draw_buffer_view(
         }
         Ok(())
     };
+    // A panel over the code was drawn with the editor, under its popups,
+    // unless nothing drew it.
+    let overlay_undrawn = state.take_panel_overlay().is_some();
     if sidebar_width > 0 {
-        // A right sidebar's body was drawn with the editor, under its popups;
-        // only the rows beside the tab bar are left, unless nothing drew it.
-        let rows = if state.take_sidebar_overlay().is_some() || docked_left {
+        // Over the code, only the rows beside the tab bar are left.
+        let rows = if overlay_undrawn || (docked_left && !floating) {
             sidebar_height
         } else {
             tabline_height
         };
-        let mut sidebar = PartialWindow {
-            view: WindowView {
-                window: &mut viewport,
-                x_offset: sidebar_x,
-                y_offset: 0,
-                scroll_x: 0,
-                scroll_y: 0,
-                // Without its gap cell, the sidebar's last column is clipped.
-                width: sidebar_width - 1 + sidebar_gap,
-                height: rows,
-            },
-            size: (sidebar_width, sidebar_height),
-        };
-        draw_sidebar(state, &panel_style, &mut sidebar)?;
+        if rows > 0 {
+            let mut sidebar = PartialWindow {
+                view: WindowView {
+                    window: &mut viewport,
+                    x_offset: sidebar_x,
+                    y_offset: 0,
+                    scroll_x: 0,
+                    scroll_y: 0,
+                    // Without its gap cell, the sidebar's last column is clipped.
+                    width: sidebar_width - 1 + sidebar_gap,
+                    height: rows,
+                },
+                size: (sidebar_width, sidebar_height),
+            };
+            draw_sidebar(state, &panel_style, &mut sidebar)?;
+        }
         fill_gap(
             &mut viewport,
             if docked_left {
@@ -258,16 +284,18 @@ pub(crate) fn draw_buffer_view(
         });
     }
     if undo_tree_width > 0 {
-        let mut panel = WindowView {
-            window: &mut viewport,
-            x_offset: undo_tree_x,
-            y_offset: 0,
-            scroll_x: 0,
-            scroll_y: 0,
-            width: undo_tree_width,
-            height: sidebar_height,
-        };
-        draw_undo_tree_panel(state, &panel_style, &mut panel)?;
+        if !floating || overlay_undrawn {
+            let mut panel = WindowView {
+                window: &mut viewport,
+                x_offset: undo_tree_x,
+                y_offset: 0,
+                scroll_x: 0,
+                scroll_y: 0,
+                width: undo_tree_width,
+                height: sidebar_height,
+            };
+            draw_undo_tree_panel(state, &panel_style, &mut panel)?;
+        }
         fill_gap(
             &mut viewport,
             if undo_tree_left {
@@ -321,7 +349,7 @@ pub(crate) fn draw_buffer_view(
             .with_trail(0)
             .draw(&mut end)?;
     }
-    state.set_sidebar_layout(0, 0, None);
+    state.set_panel_layout(0, 0, None);
     state.set_mouse_chrome(chrome);
     if state.terminal.is_focused() {
         hide_cursor(&mut viewport);
@@ -480,7 +508,7 @@ pub(crate) fn draw_editor_overlays(
     let status_start = Instant::now();
     build_editor_status_bar(state, style).draw(window)?;
     perf.status += status_start.elapsed();
-    draw_sidebar_overlay(state, style, window)?;
+    draw_panel_overlay(state, style, window)?;
 
     let perf_popup_layout = if let Some(popup) = state.perf_popup()
         && !matches!(
@@ -575,14 +603,15 @@ fn dashboard_is_drawn(state: &EditorState) -> bool {
         )
 }
 
-/// Draws a right sidebar's body over the editor area, after the code and
-/// before any popups. Only the first call in a frame draws.
-pub(crate) fn draw_sidebar_overlay(
+/// Draws the panel that covers the code: a right sidebar's body, or in zen
+/// the panel with focus. It goes after the code and before any popups. Only
+/// the first call in a frame draws.
+pub(crate) fn draw_panel_overlay(
     state: &mut EditorState,
     style: &UiStyle,
     window: &mut dyn Window,
 ) -> minui::Result<()> {
-    let Some(overlay) = state.take_sidebar_overlay() else {
+    let Some(overlay) = state.take_panel_overlay() else {
         return Ok(());
     };
     let (vw, vh) = window.get_size();
@@ -590,12 +619,16 @@ pub(crate) fn draw_sidebar_overlay(
         return Ok(());
     }
     let dimming = state.panel_dimming(Instant::now());
-    let sidebar_style = style.dimmed_by(style.dim_amount * dimming);
+    let panel_style = style.dimmed_by(style.dim_amount * dimming);
     let visible = overlay.height.saturating_sub(overlay.skip_rows).min(vh);
-    let mut sidebar = PartialWindow {
+    let x_offset = match overlay.side {
+        PanelSide::Left => 0,
+        PanelSide::Right => vw - overlay.width,
+    };
+    let mut panel = PartialWindow {
         view: WindowView {
             window,
-            x_offset: vw - overlay.width,
+            x_offset,
             y_offset: 0,
             scroll_x: 0,
             scroll_y: overlay.skip_rows,
@@ -604,7 +637,10 @@ pub(crate) fn draw_sidebar_overlay(
         },
         size: (overlay.width, overlay.height),
     };
-    draw_sidebar(state, &sidebar_style, &mut sidebar)
+    match overlay.panel {
+        DockedPanel::Sidebar => draw_sidebar(state, &panel_style, &mut panel),
+        DockedPanel::UndoTree => draw_undo_tree_panel(state, &panel_style, &mut panel),
+    }
 }
 
 /// Draws the inline completion ghost text at the cursor, shifting any inline diagnostic on the

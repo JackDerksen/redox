@@ -1,4 +1,5 @@
 mod chrome;
+mod gallery;
 mod mouse;
 mod sidebar;
 mod support;
@@ -994,7 +995,7 @@ fn pending_substitution_keeps_text_and_delimiter_overlays_stable() {
     assert!(completed.row_text(2).contains("line();"));
     assert_eq!(completed.backgrounds[0][brace_column], Some(style.theme.bg));
     let title_row = (0..completed.height)
-        .find(|row| completed.row_text(*row).contains("Substitute:"))
+        .find(|row| completed.row_text(*row).contains("Substitute"))
         .unwrap();
 
     // Do not poll between keystrokes: the first result is obsolete before delivery.

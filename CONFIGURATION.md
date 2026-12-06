@@ -250,6 +250,7 @@ second click.
 | Symbol information | Scroll the documentation. |
 | Command and search | Click to position the input cursor. Wheel events are ignored. |
 | Which-key | Click a concrete key to use it; placeholders still require keyboard input. |
+| About | Click a link to open it in the default browser, or right-click it to copy the address. |
 | Undo tree | Scroll the history vertically or its preview in either direction; click a history row to focus the panel and select it, or click the editor to return to editing. Drag the panel's edge to resize it, as with the sidebar. Scrolling does not change keyboard focus or restore a revision. Selecting another revision resets the preview's scroll position. |
 
 Left-click outside a popup to dismiss it. For stacked popups, this closes only
@@ -261,7 +262,8 @@ When a popup closes during a scroll gesture, Redox ignores the remaining wheel
 events until there has been a quarter-second pause. This prevents trackpad
 momentum from scrolling the buffer or another popup after dismissal.
 
-Redox ignores right-clicks and does not display a context menu.
+Redox does not display a context menu. A right-click copies the address of a
+link on the About page and is otherwise ignored.
 
 Set `mouse = false` and run `:config reload` to release mouse capture so the
 terminal can handle selection and its own context menu. Some terminals translate
@@ -527,6 +529,12 @@ numbers, so the code stays put when they appear. A right sidebar leaves the
 editor its full width and draws over the right side of the code; popups still
 draw above it.
 
+In zen mode, open panels stay hidden while the editor has focus. Focusing one
+as usual, with `<leader>e`, `<leader>u`, or `Ctrl-h`/`Ctrl-l` toward its side,
+shows it over that side of the centred area, so the code does not move. It
+hides again when focus returns to the editor, including after opening a file
+from the tree.
+
 The tree is an editable buffer, like the explorer popup. Each line is one
 entry: two spaces of indentation per level, then its name, with `/` after a
 directory. Edit it with the usual motions and operators, and the tree's guides
@@ -571,9 +579,11 @@ A directory with unsaved changes inside cannot be collapsed until they are
 written or undone. `:` commands, the finder, `<leader>x`, pin slots, zen, and
 custom command bindings work while the tree has focus. Opening a file returns
 focus to the editor. While it has no unsaved edits, the tree refreshes after
-saves and explorer writes and whenever it regains focus. Changed files and
-folders have their names coloured by Git status, and open files with problems
-show their error or warning count. With `mouse = true`, click a file to open
+saves and explorer writes, whenever it regains focus, and when the terminal
+window regains focus. Changed files and folders have their names coloured by
+Git status, and open files with problems show their error or warning count.
+The colours follow commits, staging, and checkouts made outside Redox within
+about half a second. With `mouse = true`, click a file to open
 it, click a directory to expand or collapse it, scroll the tree with the wheel,
 and drag its edge to resize it.
 
@@ -634,7 +644,8 @@ middle-click it to close it. Drag a tab to move it; pinned tabs move among
 pinned tabs, and the rest after them. Scroll over the bar, vertically or
 horizontally, or click `‹` or `›`, to bring other tabs into view one at a time
 without switching; switching tabs brings the active tab back. Closing a tab with unsaved changes is refused, as
-with `:bd`. Zen mode hides both the tab bar and the sidebar.
+with `:bd`. Zen mode hides the tab bar, and shows the sidebar only while it has
+focus.
 
 ## Popup sizes
 
@@ -860,8 +871,8 @@ markdown_heading = { bold = true, underline = "none" }
 "diagnostic.error_range" = { underline = "curl", underline_color = "#ff8080" }
 ```
 
-By default, titles, explorer directories, finder directory portions, dashboard
-hotkeys, and compact logos are bold. Pinned paths, comments, Markdown emphasis,
+By default, titles, explorer directories, dashboard hotkeys, and compact logos
+are bold. Directory portions of finder paths are muted rather than bold. Pinned paths, comments, Markdown emphasis,
 and the dashboard version are italic. Markdown strong text is bold; Markdown
 headings are bold and underlined. Search matches have a straight underline, and
 diagnostic error ranges have an undercurl. Terminal applications retain the
@@ -933,7 +944,10 @@ it.
 - Gutter: `gutter.line_number`, `gutter.current_line_number` (also used for
   lines covered by a visual selection), `gutter.mark`
 - Search: `search.match`, `search.current`
-- Additional popup headings: `popup.section_title`
+- Shared popup chrome: `popup.section_title` (headings inside popups, such as
+  "Quick fixes"), `popup.marker` (the bar beside the selected row of a focused
+  list, and the star on a preferred quick fix), `popup.scrollbar` (the thumb
+  drawn over a popup's right border when its list or text overflows)
 - Completion: `completion.ghost`, `completion.keyword`,
   `completion.match_highlight`
 - Dashboard: `dashboard.text`, `dashboard.selected`, `dashboard.hotkey`,
@@ -951,8 +965,17 @@ it.
 - Command line: `command_line.border`, `command_line.title`,
   `command_line.text`, `command_line.prompt`, `command_line.ghost`,
   `command_line.error`, `command_line.inactive_title`
+- Toasts: `toast.border`, `toast.error`, `toast.text`, `toast.muted`,
+  `toast.key`, `toast.path`. Messages are `toast.text`. `toast.muted` greys
+  what is secondary: asides in brackets, the hint after a `;`, and prompts.
+  Keys, commands, and registers to type use `toast.key`. Paths and file names
+  use `toast.path`, grey by default, in one tone from start to end. A toast
+  that reports a failure takes `toast.error` for its frame instead of
+  `toast.border`.
 - Which-key: `which_key.background`, `which_key.edge`, `which_key.prefix`,
-  `which_key.key`, `which_key.arrow`, `which_key.text`
+  `which_key.key`, `which_key.arrow`, `which_key.text`. `which_key.edge`
+  colours the popup's frame, and `which_key.prefix` its title, the keys typed
+  so far.
 - Inline diagnostics: `diagnostic.error`, `diagnostic.warning`,
   `diagnostic.information`, `diagnostic.hint`, `diagnostic.error_range`
 - Explorer: `explorer.border`, `explorer.title`, `explorer.file`,

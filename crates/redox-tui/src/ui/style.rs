@@ -343,6 +343,69 @@ impl Default for Layout {
     }
 }
 
+/// The tones every floating popup shares, so they read as one family. Each
+/// popup's own roles start from these.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PopupTones {
+    pub border: TextStyle,
+    pub title: TextStyle,
+    pub text: TextStyle,
+    /// Secondary text, such as counts, hints, kinds, and directories:
+    /// quieter than the text but still readable.
+    pub muted: TextStyle,
+    /// Decoration and placeholders, such as guides and empty slots.
+    pub faint: TextStyle,
+    /// The selected row's band.
+    pub selected: TextStyle,
+    /// The one accent: the focused prompt and the selected row's marker.
+    pub accent: TextStyle,
+}
+
+impl PopupTones {
+    pub(crate) fn from_theme(theme: BaseTheme) -> Self {
+        let bg = theme.bg;
+        Self {
+            border: TextStyle::new(theme.light_gray, bg),
+            title: TextStyle::new(theme.white, bg).bold(),
+            text: TextStyle::new(theme.white, bg),
+            muted: TextStyle::new(muted_text_color(theme), bg),
+            faint: TextStyle::new(theme.light_gray, bg),
+            selected: TextStyle::new(theme.white, theme.scope),
+            accent: TextStyle::new(theme.purple, bg),
+        }
+    }
+}
+
+/// Secondary text at about 5:1 on the background.
+pub(crate) fn muted_text_color(theme: BaseTheme) -> Color {
+    dim_foreground_color(theme.white, theme.bg, 0.45)
+}
+
+/// Roles shared by every list popup.
+#[derive(Debug, Clone, Copy)]
+pub struct PopupStyle {
+    /// The bar beside the selected row.
+    pub marker: TextStyle,
+    /// The thumb drawn over a scrolling list's right border.
+    pub scrollbar: TextStyle,
+}
+
+impl PopupStyle {
+    pub fn from_theme(theme: BaseTheme) -> Self {
+        let tones = PopupTones::from_theme(theme);
+        Self {
+            marker: tones.accent,
+            scrollbar: tones.muted,
+        }
+    }
+}
+
+impl Default for PopupStyle {
+    fn default() -> Self {
+        Self::from_theme(BaseTheme::default())
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct ExplorerStyle {
     pub width_percent: u16,
@@ -359,13 +422,14 @@ pub struct ExplorerStyle {
 
 impl ExplorerStyle {
     pub fn from_theme(theme: BaseTheme) -> Self {
+        let tones = PopupTones::from_theme(theme);
         Self {
             width_percent: 65,
             height_percent: 60,
             min_width: 20,
             min_height: 6,
-            border: TextStyle::new(theme.light_gray, theme.bg),
-            title: TextStyle::new(theme.light_gray, theme.bg).bold(),
+            border: tones.border,
+            title: tones.title,
             file: TextStyle::new(theme.white, theme.bg),
             directory: TextStyle::new(theme.blue, theme.bg).bold(),
             executable: TextStyle::new(theme.red, theme.bg),
@@ -460,14 +524,15 @@ pub struct AboutStyle {
 
 impl AboutStyle {
     pub fn from_theme(theme: BaseTheme) -> Self {
+        let tones = PopupTones::from_theme(theme);
         Self {
             width_percent: 65,
             height_percent: 52,
             min_width: 52,
             min_height: 12,
-            border: TextStyle::new(theme.light_gray, theme.bg),
-            title: TextStyle::new(theme.light_gray, theme.bg).bold(),
-            text: TextStyle::new(theme.white, theme.bg),
+            border: tones.border,
+            title: tones.title,
+            text: tones.text,
             logo_red: TextStyle::new(theme.red, theme.bg).bold(),
             logo_white: TextStyle::new(theme.white, theme.bg).bold(),
             logo_blue: TextStyle::new(theme.blue, theme.bg).bold(),
@@ -498,23 +563,61 @@ pub struct CommandLineStyle {
 
 impl CommandLineStyle {
     pub fn from_theme(theme: BaseTheme) -> Self {
+        let tones = PopupTones::from_theme(theme);
         Self {
             error: TextStyle::new(theme.red, theme.bg),
-            inactive_title: TextStyle::new(theme.light_gray, theme.bg).bold(),
+            inactive_title: tones.muted.bold(),
             width_percent: 65,
             min_width: 24,
             inner_height_rows: 1,
             stacked_padding: 0,
-            border: TextStyle::new(theme.light_gray, theme.bg),
-            title: TextStyle::new(theme.red, theme.bg).bold(),
-            text: TextStyle::new(theme.white, theme.bg),
+            border: tones.border,
+            title: tones.title,
+            text: tones.text,
             ghost: TextStyle::new(theme.dark_gray, theme.bg),
-            prompt: TextStyle::new(theme.light_gray, theme.bg),
+            prompt: tones.accent,
         }
     }
 }
 
 impl Default for CommandLineStyle {
+    fn default() -> Self {
+        Self::from_theme(BaseTheme::default())
+    }
+}
+
+/// Status messages in the corner toast: white text, grey for what is
+/// secondary, and colour only for keys and failures.
+#[derive(Debug, Clone, Copy)]
+pub struct ToastStyle {
+    pub border: TextStyle,
+    /// The frame of a toast that reports a failure.
+    pub error: TextStyle,
+    pub text: TextStyle,
+    /// Asides in brackets, hints after a `;`, and prompts.
+    pub muted: TextStyle,
+    /// Keys, commands, and registers to type, written between backticks in a
+    /// message.
+    pub key: TextStyle,
+    /// Paths and file names, each in one tone from start to end.
+    pub path: TextStyle,
+}
+
+impl ToastStyle {
+    pub fn from_theme(theme: BaseTheme) -> Self {
+        let tones = PopupTones::from_theme(theme);
+        Self {
+            border: tones.border,
+            error: TextStyle::new(theme.red, theme.bg),
+            text: tones.text,
+            muted: tones.muted,
+            key: TextStyle::new(theme.blue, theme.bg),
+            path: tones.muted,
+        }
+    }
+}
+
+impl Default for ToastStyle {
     fn default() -> Self {
         Self::from_theme(BaseTheme::default())
     }
@@ -532,13 +635,14 @@ pub struct WhichKeyStyle {
 
 impl WhichKeyStyle {
     pub fn from_theme(theme: BaseTheme) -> Self {
+        let tones = PopupTones::from_theme(theme);
         Self {
-            background: theme.color_column,
-            edge: TextStyle::new(theme.light_purple, theme.color_column),
-            prefix: TextStyle::new(theme.light_purple, theme.color_column).bold(),
-            key: TextStyle::new(theme.light_blue, theme.color_column),
-            arrow: TextStyle::new(theme.light_gray, theme.color_column),
-            text: TextStyle::new(theme.white, theme.color_column),
+            background: theme.bg,
+            edge: tones.border,
+            prefix: tones.title,
+            key: tones.accent,
+            arrow: tones.faint,
+            text: tones.text,
         }
     }
 }
@@ -634,26 +738,27 @@ pub struct FinderStyle {
 
 impl FinderStyle {
     pub fn from_theme(theme: BaseTheme) -> Self {
+        let tones = PopupTones::from_theme(theme);
         Self {
-            directory: TextStyle::new(Color::Transparent, Color::Transparent).bold(),
+            directory: TextStyle::new(tones.muted.fg, Color::Transparent),
             pinned: TextStyle::new(Color::Transparent, Color::Transparent).italic(),
             width_percent: 65,
             height_percent: 60,
             min_width: 52,
             min_height: 14,
-            border: TextStyle::new(theme.light_gray, theme.bg),
-            title: TextStyle::new(theme.light_blue, theme.bg).bold(),
-            text: TextStyle::new(theme.white, theme.bg),
-            prompt: TextStyle::new(theme.light_gray, theme.bg),
-            query_title: TextStyle::new(theme.light_blue, theme.bg).bold(),
-            dim: TextStyle::new(theme.light_gray, theme.bg),
+            border: tones.border,
+            title: tones.title,
+            text: tones.text,
+            prompt: tones.accent,
+            query_title: tones.title,
+            dim: tones.muted,
             match_highlight: TextStyle::new(theme.orange, theme.bg).underlined(),
-            selected: TextStyle::new(theme.white, theme.black),
-            pinned_bg: TextStyle::new(theme.white, theme.dark_gray),
-            pinned_marker: TextStyle::new(theme.light_blue, theme.dark_gray),
-            hotkey: TextStyle::new(theme.light_gray, theme.dark_gray),
-            preview_title: TextStyle::new(theme.light_blue, theme.bg).bold(),
-            preview_path: TextStyle::new(theme.light_gray, theme.bg).bold(),
+            selected: tones.selected,
+            pinned_bg: tones.text,
+            pinned_marker: tones.muted,
+            hotkey: tones.muted,
+            preview_title: tones.title,
+            preview_path: tones.muted,
         }
     }
 }
@@ -777,19 +882,20 @@ pub struct PerfStyle {
 
 impl PerfStyle {
     pub fn from_theme(theme: BaseTheme) -> Self {
+        let tones = PopupTones::from_theme(theme);
         Self {
             width_percent: 44,
             height_percent: 34,
-            min_width: 40,
-            min_height: 12,
-            border: TextStyle::new(theme.light_gray, theme.bg),
-            title: TextStyle::new(theme.yellow, theme.bg).bold(),
-            text: TextStyle::new(theme.white, theme.bg),
-            label: TextStyle::new(theme.light_gray, theme.bg),
-            value: TextStyle::new(theme.white, theme.bg),
-            dim: TextStyle::new(theme.dark_gray, theme.bg),
-            good: TextStyle::new(theme.green, theme.bg),
-            warn: TextStyle::new(theme.yellow, theme.bg),
+            min_width: 44,
+            min_height: 14,
+            border: tones.border,
+            title: tones.title,
+            text: tones.text,
+            label: tones.muted,
+            value: tones.text,
+            dim: tones.faint,
+            good: tones.muted,
+            warn: TextStyle::new(theme.orange, theme.bg),
             hot: TextStyle::new(theme.red, theme.bg),
             bar_bg: TextStyle::new(theme.dark_gray, theme.bg),
         }
@@ -1018,6 +1124,7 @@ pub struct UiStyle {
     pub editor_text: TextStyle,
     pub pane_title: TextStyle,
     pub section_title: TextStyle,
+    pub popup: PopupStyle,
     pub search_match: TextStyle,
     pub search_current: TextStyle,
     pub error_range: TextStyle,
@@ -1030,6 +1137,7 @@ pub struct UiStyle {
     pub layout: Layout,
     pub about: AboutStyle,
     pub command_line: CommandLineStyle,
+    pub toast: ToastStyle,
     pub which_key: WhichKeyStyle,
     pub diagnostic_inline: DiagnosticInlineStyle,
     pub explorer: ExplorerStyle,
@@ -1070,8 +1178,8 @@ impl UiStyle {
     pub fn from_theme(theme: BaseTheme) -> Self {
         Self {
             completion_ghost: TextStyle::new(theme.dark_gray, theme.bg),
-            completion_keyword: TextStyle::new(theme.light_gray, theme.bg),
-            completion_match: TextStyle::new(theme.white, theme.bg),
+            completion_keyword: TextStyle::new(theme.white, theme.bg),
+            completion_match: TextStyle::new(theme.orange, theme.bg).underlined(),
             gutter_line_number: TextStyle::new(theme.dark_gray, theme.bg),
             gutter_current_line_number: TextStyle::new(theme.white, theme.bg),
             gutter_mark: TextStyle::new(theme.yellow, theme.bg),
@@ -1081,6 +1189,7 @@ impl UiStyle {
             editor_text: TextStyle::new(theme.white, theme.bg),
             pane_title: TextStyle::new(theme.light_gray, theme.black).bold(),
             section_title: TextStyle::new(Color::Transparent, Color::Transparent).bold(),
+            popup: PopupStyle::from_theme(theme),
             search_match: TextStyle::new(Color::Transparent, theme.selection_bg).underlined(),
             search_current: TextStyle::new(Color::Transparent, theme.light_gray).underlined(),
             error_range: TextStyle {
@@ -1100,6 +1209,7 @@ impl UiStyle {
             layout: Layout::default(),
             about: AboutStyle::from_theme(theme),
             command_line: CommandLineStyle::from_theme(theme),
+            toast: ToastStyle::from_theme(theme),
             which_key: WhichKeyStyle::from_theme(theme),
             diagnostic_inline: DiagnosticInlineStyle::from_theme(theme),
             explorer: ExplorerStyle::from_theme(theme),
@@ -1358,6 +1468,12 @@ impl UiStyle {
             ("command_line.title", &mut self.command_line.title),
             ("command_line.text", &mut self.command_line.text),
             ("command_line.prompt", &mut self.command_line.prompt),
+            ("toast.border", &mut self.toast.border),
+            ("toast.error", &mut self.toast.error),
+            ("toast.text", &mut self.toast.text),
+            ("toast.muted", &mut self.toast.muted),
+            ("toast.key", &mut self.toast.key),
+            ("toast.path", &mut self.toast.path),
             ("diagnostic.error", &mut self.diagnostic_inline.error),
             ("diagnostic.warning", &mut self.diagnostic_inline.warning),
             (
@@ -1469,6 +1585,8 @@ impl UiStyle {
             ("editor.text", &mut self.editor_text),
             ("pane.title", &mut self.pane_title),
             ("popup.section_title", &mut self.section_title),
+            ("popup.marker", &mut self.popup.marker),
+            ("popup.scrollbar", &mut self.popup.scrollbar),
             ("search.match", &mut self.search_match),
             ("search.current", &mut self.search_current),
             ("diagnostic.error_range", &mut self.error_range),
@@ -1489,6 +1607,33 @@ impl UiStyle {
             .find(|(role, _)| *role == name)
             .map(|(_, style)| style)
             .ok_or_else(|| anyhow::anyhow!("unknown UI style {name:?}"))
+    }
+
+    /// Adds italics, unless font formatting is off.
+    pub(crate) fn italic(&self, style: TextStyle) -> TextStyle {
+        if self.text_formatting {
+            style.italic()
+        } else {
+            style
+        }
+    }
+
+    /// Adds bold, unless font formatting is off.
+    pub(crate) fn bold(&self, style: TextStyle) -> TextStyle {
+        if self.text_formatting {
+            style.bold()
+        } else {
+            style
+        }
+    }
+
+    /// Adds an underline, unless font formatting is off.
+    pub(crate) fn underlined(&self, style: TextStyle) -> TextStyle {
+        if self.text_formatting {
+            style.underlined()
+        } else {
+            style
+        }
     }
 
     pub(crate) fn disable_text_formatting(&mut self) {

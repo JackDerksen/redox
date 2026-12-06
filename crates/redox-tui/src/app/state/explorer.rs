@@ -4,7 +4,9 @@ use std::path::{Component, Path, PathBuf};
 
 use redox_core::{BufferId, BufferKind, Pos, TextBuffer};
 
-use super::{BufferViewState, EditorMode, EditorState, GitFileStatusKind, StatusMessageStyle};
+use super::{
+    BufferViewState, EditorMode, EditorState, GitFileStatusKind, StatusMessageStyle, status_key,
+};
 use crate::ui::STATUS_BAR_HEIGHT_ROWS;
 
 /// Stop walking a deleted tree after this many entries; the count is then shown as "N+".
@@ -338,7 +340,7 @@ impl EditorState {
                 self.clear_status();
             }
             Err(error) => {
-                self.set_status(format!("explorer open failed: {error}"));
+                self.set_status_error(format!("explorer open failed: {error}"));
             }
         }
     }
@@ -470,7 +472,7 @@ impl EditorState {
         let parsed = match parse_explorer_entries(&self.session.active_buffer().to_string()) {
             Ok(entries) => entries,
             Err(error) => {
-                self.set_status(format!("explorer parse error: {error}"));
+                self.set_status_error(format!("explorer parse error: {error}"));
                 return;
             }
         };
@@ -489,7 +491,7 @@ impl EditorState {
         if entry.is_dir {
             let next_dir = explorer.dir_path.join(entry.name);
             if let Err(error) = self.refresh_explorer_directory(next_dir) {
-                self.set_status(format!("explorer open failed: {error}"));
+                self.set_status_error(format!("explorer open failed: {error}"));
             }
             return;
         }
@@ -522,7 +524,7 @@ impl EditorState {
                 self.clear_status();
             }
             Err(error) => {
-                self.set_status(format!("open failed: {error}"));
+                self.set_status_error(format!("open failed: {error}"));
             }
         }
     }
@@ -548,7 +550,7 @@ impl EditorState {
         if let Err(error) =
             self.refresh_explorer_directory_with_selection(parent, previous_dir_name)
         {
-            self.set_status(format!("explorer open failed: {error}"));
+            self.set_status_error(format!("explorer open failed: {error}"));
         }
     }
 
@@ -646,7 +648,7 @@ impl EditorState {
 
     fn write_explorer_directory_internal(&mut self, confirm_delete: bool) -> bool {
         let Some(mut explorer) = self.explorer.clone() else {
-            self.set_status("explorer state missing");
+            self.set_status_error("explorer state missing");
             return false;
         };
 
@@ -666,7 +668,7 @@ impl EditorState {
                 Ok(entries) => entries,
                 Err(error) => {
                     self.explorer_delete_confirmation_token = None;
-                    self.set_status(format!("explorer parse error: {error}"));
+                    self.set_status_error(format!("explorer parse error: {error}"));
                     return false;
                 }
             };
@@ -703,7 +705,10 @@ impl EditorState {
                 return false;
             }
             if self.explorer_delete_confirmation_token.as_deref() != Some(&token) {
-                self.set_status("delete target changed; run :w again");
+                self.set_status(format!(
+                    "delete target changed; run {} again",
+                    status_key(":w")
+                ));
                 return false;
             }
         } else {
@@ -718,7 +723,7 @@ impl EditorState {
                 Ok(plan) => plan,
                 Err(error) => {
                     self.explorer_delete_confirmation_token = None;
-                    self.set_status(format!("explorer write failed: {error}"));
+                    self.set_status_error(format!("explorer write failed: {error}"));
                     return false;
                 }
             };
@@ -727,7 +732,7 @@ impl EditorState {
             Ok(unfinished) => unfinished,
             Err(error) => {
                 self.explorer_delete_confirmation_token = None;
-                self.set_status(format!("explorer write failed: {error}"));
+                self.set_status_error(format!("explorer write failed: {error}"));
                 return false;
             }
         };
@@ -747,7 +752,7 @@ impl EditorState {
         let refreshed_entries = match list_explorer_entries(&explorer.dir_path) {
             Ok(entries) => entries,
             Err(error) => {
-                self.set_status(format!("explorer refresh failed: {error}"));
+                self.set_status_error(format!("explorer refresh failed: {error}"));
                 return false;
             }
         };
@@ -1502,7 +1507,10 @@ fn format_explorer_delete_confirmation_lines(
             StatusMessageStyle::Dim,
         ));
     }
-    lines.push(("press y".to_string(), StatusMessageStyle::Dim));
+    lines.push((
+        format!("press {}", status_key("y")),
+        StatusMessageStyle::Dim,
+    ));
     lines
 }
 

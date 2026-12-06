@@ -191,7 +191,7 @@ pub(crate) fn draw_popup_background(
     fallback_buffer_id: Option<BufferId>,
 ) -> minui::Result<()> {
     draw_popup_background_content(state, style, window, width, height, fallback_buffer_id)?;
-    crate::view::draw_sidebar_overlay(state, style, window)
+    crate::view::draw_panel_overlay(state, style, window)
 }
 
 fn draw_popup_background_content(

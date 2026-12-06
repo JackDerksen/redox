@@ -249,7 +249,7 @@ impl EditorState {
                     }
                 }
                 if trigger == CodeActionRequestTrigger::Manual {
-                    self.set_status(format!("code action request failed: {error}"));
+                    self.set_status_error(format!("code action request failed: {error}"));
                 }
             }
         }
@@ -279,7 +279,7 @@ impl EditorState {
         let mut edit_applied = false;
         if let Some(edit) = action.edit.as_ref() {
             if let Err(error) = self.apply_workspace_edit(edit) {
-                self.set_status(format!("quick fix failed: {error}"));
+                self.set_status_error(format!("quick fix failed: {error}"));
                 return;
             }
             edit_applied = true;
@@ -322,11 +322,11 @@ impl EditorState {
                 Err(error) => {
                     if edit_applied {
                         self.consume_applied_code_action(return_mode);
-                        self.set_status(format!(
+                        self.set_status_error(format!(
                             "applied quick fix edit, but command failed: {error}"
                         ));
                     } else {
-                        self.set_status(format!("quick fix command failed: {error}"));
+                        self.set_status_error(format!("quick fix command failed: {error}"));
                     }
                 }
             }
@@ -728,7 +728,7 @@ impl EditorState {
                 .get("message")
                 .and_then(Value::as_str)
                 .unwrap_or("unknown LSP error");
-            self.set_status(format!("code actions failed: {detail}"));
+            self.set_status_error(format!("code actions failed: {detail}"));
             return true;
         }
 
@@ -853,11 +853,11 @@ impl EditorState {
                 .unwrap_or("unknown LSP error");
             if edit_applied {
                 self.close_code_actions_popup();
-                self.set_status(format!(
+                self.set_status_error(format!(
                     "applied quick fix edit, but command failed: {detail}"
                 ));
             } else {
-                self.set_status(format!("quick fix command failed: {detail}"));
+                self.set_status_error(format!("quick fix command failed: {detail}"));
             }
             return true;
         }
