@@ -48,9 +48,9 @@ pub use finder::{FinderPopup, FinderPreview, PinSelectorPopup};
 pub use git::{GitDiffSnapshot, GitFileStatusKind, GitGutterKind};
 pub use lsp::{
     CodeActionPopup, CodeActionPopupEntry, CompletionEntry, CompletionPopup, DiagnosticLine,
-    DiagnosticSeverity, DiagnosticsCodeActionsPane, DiagnosticsPopup, DiagnosticsPopupFocus,
-    LspEntryStatusKind, LspMarketplacePopup, SymbolInfoBlock, SymbolInfoDisplayKind,
-    SymbolInfoDisplayLine, SymbolInfoKind, SymbolInfoPopup,
+    DiagnosticSeverity, DiagnosticsCodeActionsPane, DiagnosticsPopup, DiagnosticsPopupEntry,
+    DiagnosticsPopupFocus, LspEntryStatusKind, LspMarketplacePopup, SymbolInfoBlock,
+    SymbolInfoDisplayKind, SymbolInfoDisplayLine, SymbolInfoKind, SymbolInfoPopup,
 };
 pub use todos::{TodoItem, TodoPopup, TodoPopupRow, TodoPreview};
 mod perf;

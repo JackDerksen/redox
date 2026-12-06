@@ -2,7 +2,7 @@ use redox_core::{BufferId, Pos};
 
 use super::{EditorMode, EditorState};
 
-const ABOUT_REPO_URL: &str = "   github.com/JackDerksen/redox";
+const ABOUT_REPO_URL: &str = "github.com/JackDerksen/redox";
 const ABOUT_CRATES_URL: &str = "crates.io/crates/redox-editor";
 const SITE_URL: &str = "viis.dev/projects";
 const ABOUT_MESSAGE: &str = "Thank you for using Redox.\nAn editor made by Jack Derksen.";

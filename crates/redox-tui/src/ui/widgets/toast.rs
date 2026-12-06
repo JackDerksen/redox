@@ -94,7 +94,7 @@ fn faded_toast_style(style: &UiStyle, opacity: f32) -> UiStyle {
     for role in [
         &mut style.command_line.border,
         &mut style.command_line.text,
-        &mut style.explorer.directory,
+        &mut style.finder.directory,
     ] {
         role.fg = dim_foreground_color(role.fg, style.theme.bg, amount);
         role.bg = dim_foreground_color(role.bg, style.theme.bg, amount);
@@ -103,7 +103,7 @@ fn faded_toast_style(style: &UiStyle, opacity: f32) -> UiStyle {
             .underline_color
             .map(|color| dim_foreground_color(color, style.theme.bg, amount));
     }
-    style.theme.dark_gray = dim_foreground_color(style.theme.dark_gray, style.theme.bg, amount);
+    style.finder.dim.fg = dim_foreground_color(style.finder.dim.fg, style.theme.bg, amount);
     style
 }
 
@@ -307,7 +307,7 @@ fn write_toast_line(
             row,
             col,
             line,
-            (TextStyle::new(style.theme.dark_gray, style.command_line.text.bg)).into(),
+            (TextStyle::new(style.finder.dim.fg, style.command_line.text.bg)).into(),
         );
     }
 
@@ -347,12 +347,13 @@ fn write_toast_token(
 ) -> minui::Result<u16> {
     let mut cell_col = col;
     for (segment, is_dir) in toast_token_segments(token) {
+        let text = minui::Style::from(style.command_line.text);
         let color = if is_dir {
-            style.explorer.directory
+            style.finder.directory.overlay(text)
         } else {
-            style.command_line.text
+            text
         };
-        window.write_str_styled(row, cell_col, segment, color.into())?;
+        window.write_str_styled(row, cell_col, segment, color)?;
         cell_col = cell_col.saturating_add(text_cell_width(segment) as u16);
     }
 

@@ -12,10 +12,12 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::app::state::{ExplorerRenderRow, ExplorerRenderRowKind};
 use crate::app::{EditorState, ExplorerPopup, GitFileStatusKind};
+use crate::ui::helpers::text_width;
 use crate::ui::icons::{PREFIX_WIDTH, PopupKind, file_icon, folder_icon, popup_title};
 use crate::ui::widgets::popup::{
     MousePopup, MouseRect, MouseScroll, MouseTarget, PopupChrome, PopupLayout, PopupMouseLayout,
-    draw_popup_frame_at, popup_inner_size, popup_window_view,
+    clip_with_leading_ellipsis, draw_popup_frame_at, frame_label_room, popup_inner_size,
+    popup_window_view,
 };
 use crate::ui::{TextViewport, UiStyle, build_editor_status_bar};
 
@@ -48,7 +50,14 @@ pub(crate) fn draw_explorer_popup_view(
         x,
         y,
     } = layout;
-    let title = popup_title(PopupKind::Explorer, &popup.title, style.icons_enabled);
+    // A long path keeps its end, the directory being browsed.
+    let icon_w = text_width(&popup_title(PopupKind::Explorer, "", style.icons_enabled));
+    let path_room = frame_label_room(inner_w).saturating_sub(icon_w);
+    let title = popup_title(
+        PopupKind::Explorer,
+        &clip_with_leading_ellipsis(&popup.title, path_room),
+        style.icons_enabled,
+    );
     let layout = draw_popup_frame_at(
         window,
         x,

@@ -1,5 +1,5 @@
 use crate::ui::helpers::text_width;
-use crate::ui::widgets::popup::{draw_section_header, selection_aware_color};
+use crate::ui::text_style::TextStyle;
 use minui::Window;
 use minui::widgets::WindowView;
 
@@ -7,14 +7,21 @@ use crate::app::{LspEntryStatusKind, LspMarketplacePopup};
 use crate::ui::UiStyle;
 use crate::ui::icons::{PopupKind, popup_title};
 use crate::ui::widgets::popup::{
-    MousePopup, MouseRect, MouseScroll, MouseTarget, PopupChrome, PopupMouseLayout,
-    clip_text_to_cells, draw_anchored_popup_frame, draw_popup_view_divider, popup_inner_size,
+    LIST_TEXT_COL, MousePopup, MouseRect, MouseScroll, MouseTarget, PopupChrome, PopupMouseLayout,
+    anchored_popup_origin, clip_text_to_cells, clip_with_ellipsis, draw_list_row_background,
+    draw_popup_frame_with_meta, draw_popup_scrollbar, draw_popup_view_divider, popup_inner_size,
     popup_window_view,
 };
 
-const LSP_TITLE: &str = "Language Tools"; // Maybe someday this will become a paid DLC
-const MARKETPLACE_LANGUAGE_TOOL_GAP: u16 = 3;
-const MARKETPLACE_TOOL_STATUS_GAP: u16 = 1;
+const LSP_TITLE: &str = "Language tools"; // Maybe someday this will become a paid DLC
+const HEADER_ROWS: u16 = 1;
+const COLUMN_GAP: u16 = 2;
+const ROW_END_PADDING: u16 = 1;
+const INSTALL_KEY: &str = "i";
+const UNINSTALL_KEY: &str = "u";
+/// The widest key hint, which every row leaves room for so columns stay put.
+const WIDEST_HINT: &str = "u uninstall";
+const MIN_STATUS_WIDTH: u16 = 14;
 
 pub fn draw_lsp_marketplace_popup(
     popup: &LspMarketplacePopup,
@@ -23,47 +30,55 @@ pub fn draw_lsp_marketplace_popup(
 ) -> minui::Result<PopupMouseLayout> {
     let (term_w, term_h) = window.get_size();
     let (inner_w, inner_h) = lsp_marketplace_popup_inner_size(term_w, term_h, style);
+    let (x, y) = anchored_popup_origin(term_w, term_h, inner_w, inner_h);
     let title = popup_title(PopupKind::LanguageTools, LSP_TITLE, style.icons_enabled);
-    let layout = draw_anchored_popup_frame(
+    let installed_count = popup.entries.iter().filter(|entry| entry.installed).count();
+    let summary = format!(
+        "{} tools · {} enabled",
+        popup.entries.len(),
+        installed_count
+    );
+    let layout = draw_popup_frame_with_meta(
         window,
-        term_w,
-        term_h,
+        x,
+        y,
         inner_w,
         inner_h,
         &title,
+        Some((&summary, style.finder.dim)),
         PopupChrome::finder(style),
     )?;
     let mut mouse = PopupMouseLayout::new(MousePopup::LanguageTools);
     mouse.add_frame(layout);
     let mut view = popup_window_view(window, layout);
 
-    let installed_count = popup.entries.iter().filter(|entry| entry.installed).count();
-    let mut row = draw_section_header(
-        &mut view,
-        0,
-        &format!("{} tools, {} enabled", popup.entries.len(), installed_count),
-        style.finder.query_title,
-    )?;
-    let shared_prefix_w = marketplace_shared_prefix_width(popup);
-    let language_w = marketplace_language_width(popup);
-    row = draw_marketplace_column_header(&mut view, style, row, shared_prefix_w, language_w)?;
+    let columns = Columns::new(
+        view.width,
+        widest(
+            popup
+                .entries
+                .iter()
+                .map(|entry| entry.language_label.as_str()),
+        ),
+        widest(popup.entries.iter().map(|entry| entry.tool_label.as_str())),
+    );
+    draw_column_header(&mut view, style, &columns)?;
     mouse.scrolls.push((
         MouseRect {
             x: view.x_offset,
-            y: view.y_offset.saturating_add(row),
+            y: view.y_offset.saturating_add(HEADER_ROWS),
             width: view.width,
-            height: view.height.saturating_sub(row),
+            height: view.height.saturating_sub(HEADER_ROWS),
         },
         MouseScroll::List,
     ));
-    draw_marketplace_entries(
-        &mut view,
-        popup,
+    let rows = draw_marketplace_entries(&mut view, popup, style, &columns, &mut mouse)?;
+    draw_popup_scrollbar(
+        window,
+        layout,
+        (HEADER_ROWS, inner_h.saturating_sub(HEADER_ROWS)),
+        rows,
         style,
-        row,
-        shared_prefix_w,
-        language_w,
-        &mut mouse,
     )?;
     Ok(mouse)
 }
@@ -79,16 +94,92 @@ pub fn lsp_marketplace_popup_inner_size(term_w: u16, term_h: u16, style: &UiStyl
     )
 }
 
+/// Where each column of the table starts, and how wide it is.
+#[derive(Debug, Clone, Copy)]
+struct Columns {
+    language: u16,
+    language_w: u16,
+    tool: u16,
+    tool_w: u16,
+    status: u16,
+    status_w: u16,
+    hint: u16,
+}
+
+impl Columns {
+    /// Fits the language and tool columns to their widest entries where the
+    /// popup allows, and gives the status what is left.
+    fn new(width: u16, preferred_language_w: u16, preferred_tool_w: u16) -> Self {
+        let hint_w = text_width(WIDEST_HINT) as u16;
+        let fixed = LIST_TEXT_COL + COLUMN_GAP * 2 + ROW_END_PADDING;
+        let with_hint = width.saturating_sub(fixed + COLUMN_GAP + hint_w);
+        // Narrow popups drop the hint before squeezing the table.
+        let (available, hint_w) = if with_hint > 36 {
+            (with_hint, hint_w)
+        } else {
+            (width.saturating_sub(fixed), 0)
+        };
+        let language_w = preferred_language_w
+            .max(text_width("Language") as u16)
+            .min(available / 4);
+        let tool_w = preferred_tool_w
+            .max(text_width("Tool") as u16)
+            .min(available.saturating_sub(language_w + MIN_STATUS_WIDTH));
+        let status_w = available.saturating_sub(language_w + tool_w);
+        let language = LIST_TEXT_COL;
+        let tool = language + language_w + COLUMN_GAP;
+        let status = tool + tool_w + COLUMN_GAP;
+        Self {
+            language,
+            language_w,
+            tool,
+            tool_w,
+            status,
+            status_w,
+            hint: if hint_w > 0 {
+                width.saturating_sub(hint_w + ROW_END_PADDING)
+            } else {
+                width
+            },
+        }
+    }
+}
+
+fn draw_column_header(
+    view: &mut WindowView<'_>,
+    style: &UiStyle,
+    columns: &Columns,
+) -> minui::Result<()> {
+    if view.height == 0 {
+        return Ok(());
+    }
+    let header = style.finder.dim;
+    for (col, width, label) in [
+        (columns.language, columns.language_w, "Language"),
+        (columns.tool, columns.tool_w, "Tool"),
+        (columns.status, columns.status_w, "Status"),
+    ] {
+        view.write_str_styled(
+            0,
+            col,
+            &clip_text_to_cells(label, usize::from(width)),
+            header.into(),
+        )?;
+    }
+    Ok(())
+}
+
+/// Draws the tools below the header, enabled ones first with a divider before
+/// the rest. Returns the scrollbar's window over the rows.
 fn draw_marketplace_entries(
-    window: &mut WindowView<'_>,
+    view: &mut WindowView<'_>,
     popup: &LspMarketplacePopup,
     style: &UiStyle,
-    mut row: u16,
-    shared_prefix_w: u16,
-    language_w: u16,
+    columns: &Columns,
     mouse: &mut PopupMouseLayout,
-) -> minui::Result<u16> {
-    let visible_rows = window.height.saturating_sub(row) as usize;
+) -> minui::Result<(usize, usize, usize)> {
+    let mut row = HEADER_ROWS;
+    let visible_rows = view.height.saturating_sub(row) as usize;
     let installed_count = popup.entries.iter().filter(|entry| entry.installed).count();
     let has_separator = installed_count > 0 && installed_count < popup.entries.len();
     let selected_virtual = popup
@@ -107,16 +198,14 @@ fn draw_marketplace_entries(
     let end = start.saturating_add(visible_rows).min(total_virtual_rows);
 
     for virtual_idx in start..end {
-        if row >= window.height {
+        if row >= view.height {
             break;
         }
-
         if has_separator && virtual_idx == installed_count {
-            draw_popup_view_divider(window, row, style.finder.dim)?;
+            draw_popup_view_divider(view, row, style.finder.border)?;
             row = row.saturating_add(1);
             continue;
         }
-
         let idx = if has_separator && virtual_idx > installed_count {
             virtual_idx.saturating_sub(1)
         } else {
@@ -125,29 +214,11 @@ fn draw_marketplace_entries(
         let Some(entry) = popup.entries.get(idx) else {
             continue;
         };
-
-        let selected = idx == popup.selected;
-        let base_colors = selection_aware_color(style.finder.text, style.finder.selected, selected);
-        let dim_colors = selection_aware_color(style.finder.dim, style.finder.selected, selected);
-        let status_colors = {
-            let base = match entry.status_kind {
-                LspEntryStatusKind::Ready => style.finder.match_highlight,
-                LspEntryStatusKind::Pending => style.finder.preview_title,
-                LspEntryStatusKind::Missing => style.finder.prompt,
-                LspEntryStatusKind::Informational => style.finder.dim,
-            };
-            selection_aware_color(base, style.finder.selected, selected)
-        };
-
-        let prefix = marketplace_entry_prefix(selected, &entry.action_label);
-        if shared_prefix_w >= window.width.saturating_sub(1) {
-            break;
-        }
         mouse.clicks.push((
             MouseRect {
-                x: window.x_offset,
-                y: window.y_offset.saturating_add(row),
-                width: window.width,
+                x: view.x_offset,
+                y: view.y_offset.saturating_add(row),
+                width: view.width,
                 height: 1,
             },
             MouseTarget::Entry {
@@ -155,167 +226,110 @@ fn draw_marketplace_entries(
                 identity: format!("{}:{}", entry.language_label, entry.tool_label),
             },
         ));
-        let (language_w, tool_w, status_w) =
-            marketplace_column_widths(window.width, shared_prefix_w, language_w);
-        let language_x = 1u16.saturating_add(shared_prefix_w);
-        let tool_x = language_x
-            .saturating_add(language_w)
-            .saturating_add(MARKETPLACE_LANGUAGE_TOOL_GAP);
-        let status_x = tool_x
-            .saturating_add(tool_w)
-            .saturating_add(MARKETPLACE_TOOL_STATUS_GAP);
 
-        if selected {
-            let fill = " ".repeat(window.width.saturating_sub(2) as usize);
-            window.write_str_styled(row, 1, &fill, style.finder.selected.into())?;
+        let selected = idx == popup.selected;
+        let base = draw_list_row_background(view, row, selected, true, style)?;
+        let on_row = |colors: TextStyle| colors.with_colors(colors.fg, base.bg);
+        let muted = on_row(style.finder.dim);
+        view.write_str_styled(
+            row,
+            columns.language,
+            &clip_text_to_cells(&entry.language_label, usize::from(columns.language_w)),
+            muted.into(),
+        )?;
+
+        // The tool's kind, such as "(LSP)", is muted after its name.
+        let (name, kind) = match entry.tool_label.rsplit_once(" (") {
+            Some((name, kind)) => (name, format!(" ({kind}")),
+            None => (entry.tool_label.as_str(), String::new()),
+        };
+        let name = clip_with_ellipsis(name, usize::from(columns.tool_w));
+        let name_w = text_width(&name) as u16;
+        view.write_str_styled(row, columns.tool, &name, base.into())?;
+        let kind_w = columns.tool_w.saturating_sub(name_w);
+        if !kind.is_empty() && kind_w > 0 {
+            view.write_str_styled(
+                row,
+                columns.tool + name_w,
+                &clip_text_to_cells(&kind, usize::from(kind_w)),
+                muted.into(),
+            )?;
         }
-        window.write_str_styled(
+
+        let status = match entry.status_kind {
+            LspEntryStatusKind::Ready => base,
+            LspEntryStatusKind::Pending => on_row(style.popup.marker),
+            LspEntryStatusKind::Missing => muted.italic(),
+            LspEntryStatusKind::Informational => muted,
+        };
+        view.write_str_styled(
             row,
-            1,
-            &pad_or_clip(&prefix, shared_prefix_w as usize),
-            base_colors.into(),
-        )?;
-        window.write_str_styled(
-            row,
-            language_x,
-            &pad_or_clip(&entry.language_label, language_w as usize),
-            dim_colors.into(),
-        )?;
-        window.write_str_styled(
-            row,
-            tool_x,
-            &pad_or_clip(&entry.tool_label, tool_w as usize),
-            base_colors.into(),
-        )?;
-        window.write_str_styled(
-            row,
-            status_x,
-            &clip_text_to_cells(&entry.status_label, status_w as usize),
-            status_colors.into(),
+            columns.status,
+            &clip_with_ellipsis(&entry.status_label, usize::from(columns.status_w)),
+            status.into(),
         )?;
 
+        if selected && let Some((key, action)) = key_hint(&entry.action_label) {
+            view.write_str_styled(row, columns.hint, key, base.bold().into())?;
+            view.write_str_styled(
+                row,
+                columns.hint + text_width(key) as u16 + 1,
+                action,
+                muted.into(),
+            )?;
+        }
         row = row.saturating_add(1);
     }
 
-    Ok(row)
+    Ok((start, visible_rows, total_virtual_rows))
 }
 
-fn draw_marketplace_column_header(
-    window: &mut WindowView<'_>,
-    style: &UiStyle,
-    row: u16,
-    shared_prefix_w: u16,
-    language_w: u16,
-) -> minui::Result<u16> {
-    if row >= window.height {
-        return Ok(row);
+/// The key that acts on an entry and what it does, unless the entry is busy.
+fn key_hint(action_label: &str) -> Option<(&'static str, &'static str)> {
+    match action_label {
+        INSTALL_KEY => Some((INSTALL_KEY, "install")),
+        UNINSTALL_KEY => Some((UNINSTALL_KEY, "uninstall")),
+        _ => None,
     }
-
-    let prefix = "      ";
-    if shared_prefix_w >= window.width.saturating_sub(1) {
-        return Ok(row.saturating_add(1));
-    }
-    let (language_w, tool_w, status_w) =
-        marketplace_column_widths(window.width, shared_prefix_w, language_w);
-    let language_x = 1u16.saturating_add(shared_prefix_w);
-    let tool_x = language_x
-        .saturating_add(language_w)
-        .saturating_add(MARKETPLACE_LANGUAGE_TOOL_GAP);
-    let status_x = tool_x
-        .saturating_add(tool_w)
-        .saturating_add(MARKETPLACE_TOOL_STATUS_GAP);
-    let header_colors = style.finder.dim;
-
-    window.write_str_styled(
-        row,
-        1,
-        &pad_or_clip(prefix, shared_prefix_w as usize),
-        header_colors.into(),
-    )?;
-    window.write_str_styled(
-        row,
-        language_x,
-        &pad_or_clip("Language", language_w as usize),
-        header_colors.into(),
-    )?;
-    window.write_str_styled(
-        row,
-        tool_x,
-        &pad_or_clip("Tool", tool_w as usize),
-        header_colors.into(),
-    )?;
-    window.write_str_styled(
-        row,
-        status_x,
-        &clip_text_to_cells("Status", status_w as usize),
-        header_colors.into(),
-    )?;
-    Ok(row.saturating_add(1))
 }
 
-fn marketplace_column_widths(
-    total_width: u16,
-    prefix_width: u16,
-    preferred_language_width: u16,
-) -> (u16, u16, u16) {
-    let inner = total_width.saturating_sub(2);
-    let gutter_count = MARKETPLACE_LANGUAGE_TOOL_GAP.saturating_add(MARKETPLACE_TOOL_STATUS_GAP);
-    let available = inner
-        .saturating_sub(prefix_width)
-        .saturating_sub(gutter_count);
-    if available <= 12 {
-        let language_w = available.saturating_mul(2) / 5;
-        let status_w = available.saturating_sub(language_w);
-        return (language_w, 0, status_w);
-    }
-
-    let status_w = (available / 3).clamp(10, 24);
-    let language_w = preferred_language_width
-        .max(text_width("Language") as u16)
-        .min(available.saturating_sub(status_w).saturating_sub(1))
-        .max(1);
-    let tool_w = available
-        .saturating_sub(language_w)
-        .saturating_sub(status_w);
-    (language_w, tool_w, status_w)
-}
-
-fn marketplace_language_width(popup: &LspMarketplacePopup) -> u16 {
-    popup
-        .entries
-        .iter()
-        .map(|entry| text_width(&entry.language_label))
+fn widest<'a>(labels: impl Iterator<Item = &'a str>) -> u16 {
+    labels
+        .map(text_width)
         .max()
-        .unwrap_or_else(|| text_width("Language"))
-        .max(text_width("Language"))
+        .unwrap_or(0)
         .min(u16::MAX as usize) as u16
 }
 
-fn marketplace_shared_prefix_width(popup: &LspMarketplacePopup) -> u16 {
-    marketplace_shared_prefix_width_from_labels(
-        popup
-            .entries
-            .iter()
-            .map(|entry| entry.action_label.as_str()),
-    )
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-fn marketplace_shared_prefix_width_from_labels<'a>(labels: impl Iterator<Item = &'a str>) -> u16 {
-    let header_w = text_width("      ");
-    let width = labels
-        .map(|label| text_width(&marketplace_entry_prefix(false, label)))
-        .max()
-        .unwrap_or(header_w)
-        .max(header_w);
-    width.min(u16::MAX as usize) as u16
-}
+    #[test]
+    fn columns_leave_room_for_the_key_hint_in_order() {
+        let columns = Columns::new(76, 8, 33);
+        assert_eq!(columns.language, LIST_TEXT_COL);
+        assert_eq!(columns.tool_w, 33);
+        assert!(columns.tool >= columns.language + columns.language_w + COLUMN_GAP);
+        assert!(columns.status >= columns.tool + columns.tool_w + COLUMN_GAP);
+        assert!(columns.hint >= columns.status + columns.status_w + COLUMN_GAP);
+        assert_eq!(
+            columns.hint + text_width(WIDEST_HINT) as u16 + ROW_END_PADDING,
+            76
+        );
+    }
 
-fn marketplace_entry_prefix(selected: bool, action_label: &str) -> String {
-    format!("{} [{}] ", if selected { "›" } else { " " }, action_label)
-}
+    #[test]
+    fn narrow_columns_drop_the_key_hint() {
+        let columns = Columns::new(36, 8, 33);
+        assert_eq!(columns.hint, 36);
+        assert!(columns.status + columns.status_w <= 36);
+    }
 
-fn pad_or_clip(text: &str, width: usize) -> String {
-    let clipped = clip_text_to_cells(text, width);
-    let pad = width.saturating_sub(text_width(&clipped));
-    format!("{clipped}{}", " ".repeat(pad))
+    #[test]
+    fn busy_entries_have_no_key_hint() {
+        assert_eq!(key_hint("u"), Some(("u", "uninstall")));
+        assert_eq!(key_hint("i"), Some(("i", "install")));
+        assert_eq!(key_hint("…"), None);
+    }
 }

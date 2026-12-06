@@ -869,8 +869,8 @@ markdown_heading = { bold = true, underline = "none" }
 "diagnostic.error_range" = { underline = "curl", underline_color = "#ff8080" }
 ```
 
-By default, titles, explorer directories, finder directory portions, dashboard
-hotkeys, and compact logos are bold. Pinned paths, comments, Markdown emphasis,
+By default, titles, explorer directories, dashboard hotkeys, and compact logos
+are bold. Directory portions of finder paths are muted rather than bold. Pinned paths, comments, Markdown emphasis,
 and the dashboard version are italic. Markdown strong text is bold; Markdown
 headings are bold and underlined. Search matches have a straight underline, and
 diagnostic error ranges have an undercurl. Terminal applications retain the
@@ -942,7 +942,10 @@ it.
 - Gutter: `gutter.line_number`, `gutter.current_line_number` (also used for
   lines covered by a visual selection), `gutter.mark`
 - Search: `search.match`, `search.current`
-- Additional popup headings: `popup.section_title`
+- Shared popup chrome: `popup.section_title` (headings inside popups, such as
+  "Quick fixes"), `popup.marker` (the bar beside the selected row of a focused
+  list, and the star on a preferred quick fix), `popup.scrollbar` (the thumb
+  drawn over a popup's right border when its list or text overflows)
 - Completion: `completion.ghost`, `completion.keyword`,
   `completion.match_highlight`
 - Dashboard: `dashboard.text`, `dashboard.selected`, `dashboard.hotkey`,
@@ -961,7 +964,9 @@ it.
   `command_line.text`, `command_line.prompt`, `command_line.ghost`,
   `command_line.error`, `command_line.inactive_title`
 - Which-key: `which_key.background`, `which_key.edge`, `which_key.prefix`,
-  `which_key.key`, `which_key.arrow`, `which_key.text`
+  `which_key.key`, `which_key.arrow`, `which_key.text`. `which_key.edge`
+  colours the popup's frame, and `which_key.prefix` its title, the keys typed
+  so far.
 - Inline diagnostics: `diagnostic.error`, `diagnostic.warning`,
   `diagnostic.information`, `diagnostic.hint`, `diagnostic.error_range`
 - Explorer: `explorer.border`, `explorer.title`, `explorer.file`,

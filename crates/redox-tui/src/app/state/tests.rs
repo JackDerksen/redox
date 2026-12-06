@@ -1320,7 +1320,7 @@ fn finder_shows_pins_and_filters_files() {
         let results = layout.frames[0];
         let pinned_count = popup.entries.len() as u16;
         let message_row = results.y + 1 + pinned_count + (results.height - 3 - pinned_count) / 2;
-        assert!(window.row_text(message_row).contains("<no matches>"));
+        assert!(window.row_text(message_row).contains("No matches"));
     });
 }
 

@@ -1,21 +1,26 @@
-use crate::ui::widgets::popup::write_clipped_line;
 use minui::Window;
+use minui::widgets::WindowView;
 
 use crate::app::{FramePerfStats, PerfPopup};
+use crate::ui::helpers::text_width;
 use crate::ui::icons::{PopupKind, popup_title};
+use crate::ui::text_style::TextStyle;
 use crate::ui::widgets::popup::{
-    PopupChrome, PopupLayout, draw_popup_frame_at, popup_inner_size, popup_window_view,
+    PopupChrome, PopupLayout, draw_empty_state, draw_popup_frame_with_meta,
+    draw_popup_view_divider, popup_inner_size, popup_window_view,
 };
 use crate::ui::{STATUS_BAR_HEIGHT_CELLS, UiStyle};
 
+const PERF_TITLE: &str = "Performance";
 const PERF_FRAME_BUDGET_MS: f32 = 1_000.0 / 60.0;
-const PERF_BUDGET_ROW: u16 = 0;
-const PERF_HEADER_ROW: u16 = 1;
-const PERF_FIRST_METRIC_ROW: u16 = 2;
-const PERF_LABEL_WIDTH: u16 = 6;
-const PERF_VALUE_COL: u16 = 8;
+const PERF_LABEL_COL: u16 = 1;
+const PERF_LABEL_WIDTH: u16 = 8;
 const PERF_VALUE_WIDTH: u16 = 5;
-const PERF_BAR_COL: u16 = 16;
+const PERF_VALUE_COL: u16 = PERF_LABEL_COL + PERF_LABEL_WIDTH + 1;
+const PERF_BAR_COL: u16 = PERF_VALUE_COL + PERF_VALUE_WIDTH + 2;
+const PERF_END_PADDING: u16 = 1;
+const BAR_FILLED: &str = "━";
+const BAR_TRACK: &str = "─";
 
 struct PerfRow {
     label: &'static str,
@@ -26,6 +31,9 @@ struct PerfRow {
 
 pub type PerfPopupLayout = PopupLayout;
 
+/// Draws frame timings: the whole frame first, then a divider and its parts,
+/// each with its average in milliseconds and a bar that fills as it nears its
+/// limit.
 pub fn draw_perf_popup_view(
     style: &UiStyle,
     window: &mut dyn Window,
@@ -33,110 +41,89 @@ pub fn draw_perf_popup_view(
 ) -> minui::Result<()> {
     let (vw, vh) = window.get_size();
     let frame = perf_popup_layout(vw, vh, style);
-    let inner_w = frame.inner_w;
-    let inner_h = frame.inner_h;
-    let title = popup_title(PopupKind::Performance, "performance", style.icons_enabled);
-    let layout = draw_popup_frame_at(
+    let title = popup_title(PopupKind::Performance, PERF_TITLE, style.icons_enabled);
+    let budget = format!("{PERF_FRAME_BUDGET_MS:.1} ms budget");
+    let layout = draw_popup_frame_with_meta(
         window,
         frame.x,
         frame.y,
-        inner_w,
-        inner_h,
+        frame.inner_w,
+        frame.inner_h,
         &title,
+        Some((&budget, style.perf.dim)),
         PopupChrome::perf(style),
     )?;
     let mut view = popup_window_view(window, layout);
-
-    if inner_w == 0 || inner_h == 0 {
+    if layout.inner_w == 0 || layout.inner_h == 0 {
         return Ok(());
     }
-
-    let left = 2u16.min(inner_w.saturating_sub(1));
-    let max_w = inner_w.saturating_sub(left);
     let Some(stats) = popup.stats else {
-        if inner_h > 0 {
-            write_clipped_line(
-                &mut view,
-                PERF_BUDGET_ROW,
-                left,
-                "collecting frame stats...",
-                style.perf.text,
-                max_w,
-            )?;
-        }
-        return Ok(());
+        return draw_empty_state(&mut view, 0, "Collecting frame stats…", style);
     };
 
-    if inner_h > PERF_BUDGET_ROW {
-        let budget = format!("budget {:>4.1} ms", PERF_FRAME_BUDGET_MS);
-        write_clipped_line(
-            &mut view,
-            PERF_BUDGET_ROW,
-            left,
-            &budget,
-            style.perf.dim,
-            max_w,
-        )?;
-    }
-    if inner_h > PERF_HEADER_ROW {
-        write_clipped_line(
-            &mut view,
-            PERF_HEADER_ROW,
-            left,
-            "metric",
-            style.perf.label,
-            max_w,
-        )?;
-        write_clipped_line(
-            &mut view,
-            PERF_HEADER_ROW,
-            left.saturating_add(PERF_VALUE_COL),
-            &format!("{:>width$}", "avg", width = PERF_VALUE_WIDTH as usize),
-            style.perf.label,
-            max_w,
-        )?;
-    }
-
     let rows = perf_rows(stats);
-    let bar_col = left.saturating_add(PERF_BAR_COL);
-    let bar_w = inner_w.saturating_sub(bar_col).saturating_sub(2);
-    for (idx, row) in rows.iter().enumerate() {
-        let y = PERF_FIRST_METRIC_ROW.saturating_add(idx as u16);
-        if y >= inner_h {
-            break;
+    let (frame_row, parts) = rows.split_first().expect("perf rows include the frame");
+    draw_metric(&mut view, 0, frame_row, true, style)?;
+    draw_popup_view_divider(&mut view, 1, style.perf.border)?;
+    let mut row = 2;
+    for part in parts {
+        if row >= view.height {
+            return Ok(());
         }
-
-        write_clipped_line(
-            &mut view,
-            y,
-            left,
-            row.label,
-            style.perf.label,
-            PERF_LABEL_WIDTH,
-        )?;
-        let value = format!(
-            "{:>width$.1}",
-            row.value_ms,
-            width = PERF_VALUE_WIDTH as usize
-        );
-        write_clipped_line(
-            &mut view,
-            y,
-            left.saturating_add(PERF_VALUE_COL),
-            &value,
-            style.perf.value,
-            PERF_VALUE_WIDTH,
-        )?;
-        draw_bar(&mut view, y, bar_col, bar_w, row, style)?;
+        draw_metric(&mut view, row, part, false, style)?;
+        row += 1;
     }
-
-    let events_row = PERF_FIRST_METRIC_ROW.saturating_add(rows.len() as u16);
-    if events_row < inner_h {
-        let events = format!("events {:>3}", stats.event_count);
-        write_clipped_line(&mut view, events_row, left, &events, style.perf.dim, max_w)?;
+    if row < view.height {
+        let events = stats.event_count.to_string();
+        draw_label_value(
+            &mut view,
+            row,
+            ("events", style.perf.dim),
+            (&events, style.perf.dim),
+        )?;
     }
-
     Ok(())
+}
+
+fn draw_metric(
+    view: &mut WindowView<'_>,
+    row: u16,
+    metric: &PerfRow,
+    total: bool,
+    style: &UiStyle,
+) -> minui::Result<()> {
+    let value = format!("{:.1}", metric.value_ms);
+    let value_style = if total {
+        style.perf.value.bold()
+    } else {
+        style.perf.value
+    };
+    let label_style = if total {
+        style.perf.text
+    } else {
+        style.perf.label
+    };
+    draw_label_value(
+        view,
+        row,
+        (metric.label, label_style),
+        (&value, value_style),
+    )?;
+    let bar_w = view.width.saturating_sub(PERF_BAR_COL + PERF_END_PADDING);
+    draw_bar(view, row, PERF_BAR_COL, bar_w, metric, style)
+}
+
+/// Writes a label and its value, right-aligned in the value column.
+fn draw_label_value(
+    view: &mut WindowView<'_>,
+    row: u16,
+    (label, label_style): (&str, TextStyle),
+    (value, value_style): (&str, TextStyle),
+) -> minui::Result<()> {
+    view.write_str_styled(row, PERF_LABEL_COL, label, label_style.into())?;
+    let value_w = text_width(value) as u16;
+    let value_col = (PERF_VALUE_COL + PERF_VALUE_WIDTH).saturating_sub(value_w);
+    view.write_str_styled(row, value_col, value, value_style.into())
 }
 
 pub fn perf_popup_inner_size(term_w: u16, term_h: u16, style: &UiStyle) -> (u16, u16) {
@@ -183,31 +170,31 @@ fn perf_rows(stats: FramePerfStats) -> [PerfRow; 10] {
             hot_ms: 3.0,
         },
         PerfRow {
-            label: "snap",
+            label: "snapshot",
             value_ms: stats.snapshot_ms,
             warn_ms: 1.0,
             hot_ms: 3.0,
         },
         PerfRow {
-            label: "syn",
+            label: "syntax",
             value_ms: stats.syntax_ms,
             warn_ms: 1.0,
             hot_ms: 3.0,
         },
         PerfRow {
-            label: "ovr",
+            label: "overlays",
             value_ms: stats.overlays_ms,
             warn_ms: 1.0,
             hot_ms: 3.0,
         },
         PerfRow {
-            label: "line",
+            label: "lines",
             value_ms: stats.lines_ms,
             warn_ms: 1.0,
             hot_ms: 3.0,
         },
         PerfRow {
-            label: "stat",
+            label: "status",
             value_ms: stats.status_ms,
             warn_ms: 0.5,
             hot_ms: 1.0,
@@ -219,7 +206,7 @@ fn perf_rows(stats: FramePerfStats) -> [PerfRow; 10] {
             hot_ms: 1.0,
         },
         PerfRow {
-            label: "oth",
+            label: "other",
             value_ms: stats.other_ms,
             warn_ms: 1.0,
             hot_ms: 3.0,
@@ -228,7 +215,7 @@ fn perf_rows(stats: FramePerfStats) -> [PerfRow; 10] {
 }
 
 fn draw_bar(
-    view: &mut minui::widgets::WindowView<'_>,
+    view: &mut WindowView<'_>,
     row: u16,
     col: u16,
     width: u16,
@@ -247,13 +234,18 @@ fn draw_bar(
         style.perf.good
     };
     let ratio = (perf.value_ms / perf.hot_ms.max(0.1)).clamp(0.0, 1.0);
-    let filled = ((width as f32) * ratio).round() as usize;
     let width = width as usize;
-    let filled = filled.min(width);
+    let filled = (((width as f32) * ratio).round() as usize).min(width);
+    // Anything measurable shows at least a sliver.
+    let filled = if perf.value_ms >= 0.05 {
+        filled.max(1)
+    } else {
+        filled
+    };
 
-    view.write_str_styled(row, col, &".".repeat(width), style.perf.bar_bg.into())?;
+    view.write_str_styled(row, col, &BAR_TRACK.repeat(width), style.perf.bar_bg.into())?;
     if filled > 0 {
-        view.write_str_styled(row, col, &"#".repeat(filled), color.into())?;
+        view.write_str_styled(row, col, &BAR_FILLED.repeat(filled), color.into())?;
     }
     Ok(())
 }
@@ -270,7 +262,7 @@ mod tests {
         assert_eq!(layout.y, 0);
         assert_eq!(layout.x + layout.inner_w + 2, 100);
         assert_eq!(layout.inner_w, 42);
-        assert_eq!(layout.inner_h, 11);
+        assert_eq!(layout.inner_h, 12);
     }
 
     #[test]

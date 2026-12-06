@@ -1,13 +1,12 @@
 use crate::ui::helpers::text_width;
 use crate::ui::text_style::TextStyle;
-use crate::ui::widgets::popup::{draw_section_header, selection_aware_color};
 use minui::widgets::WindowView;
 use minui::{TabPolicy, Window};
 
 use crate::app::state::{
-    CodeActionPopup, DiagnosticSeverity, DiagnosticsCodeActionsPane, DiagnosticsPopup,
-    DiagnosticsPopupFocus, SymbolInfoBlock, SymbolInfoDisplayKind, SymbolInfoDisplayLine,
-    SymbolInfoKind, SymbolInfoPopup,
+    CodeActionPopup, CodeActionPopupEntry, DiagnosticSeverity, DiagnosticsCodeActionsPane,
+    DiagnosticsPopup, DiagnosticsPopupEntry, DiagnosticsPopupFocus, SymbolInfoBlock,
+    SymbolInfoDisplayKind, SymbolInfoDisplayLine, SymbolInfoKind, SymbolInfoPopup,
 };
 use crate::ui::UiStyle;
 use crate::ui::icons::{DIAGNOSTIC_FALLBACKS, DIAGNOSTIC_ICONS, PopupKind, popup_title};
@@ -17,20 +16,39 @@ use crate::ui::syntax::{
     lexical_fallback_line_spans, line_spans_for_source,
 };
 use crate::ui::widgets::popup::{
-    MousePopup, MouseRect, MouseScroll, MouseTarget, PopupChrome, PopupMouseLayout,
-    clip_text_to_cells, draw_anchored_popup_frame, draw_popup_frame_at, draw_popup_view_divider,
-    popup_inner_size, popup_window_view, wrap_text_to_cells,
+    LIST_BADGE_COL, LIST_TEXT_COL, MousePopup, MouseRect, MouseScroll, MouseTarget, PopupChrome,
+    PopupMouseLayout, anchored_popup_origin, clip_text_to_cells, clip_with_ellipsis,
+    draw_empty_state, draw_list_row_background, draw_popup_frame_with_meta, draw_popup_scrollbar,
+    draw_popup_view_divider, frame_meta_room, popup_inner_size, popup_window_view,
+    wrap_text_to_cells,
 };
 
+/// A scrollbar's track (top row, height) and window (first, visible, total).
+type Scrollbar = ((u16, u16), (usize, usize, usize));
+
 const DIAGNOSTICS_TITLE: &str = "Diagnostics";
-const CODE_ACTIONS_TITLE: &str = "Code Actions";
+const CODE_ACTIONS_TITLE: &str = "Code actions";
+const QUICK_FIXES_TITLE: &str = "Quick fixes";
+const QUICK_FIX_KEY: &str = "a";
+const QUICK_FIX_HINT: &str = "quick fixes";
+const PREFERRED_BADGE: &str = "★";
 const DIAGNOSTIC_VISIBLE_ROWS: usize = 12;
+const CODE_ACTION_VISIBLE_ROWS: u16 = 12;
+/// Rows the code actions take below the diagnostics: a divider, a header and
+/// four actions.
+const CODE_ACTIONS_SPLIT_ROWS: usize = 6;
+const COLUMN_GAP: u16 = 2;
+const ROW_END_PADDING: u16 = 1;
 const DIAGNOSTIC_DETAIL_MIN_HEIGHT: u16 = 8;
 const DIAGNOSTIC_DETAIL_MAX_ROWS: usize = 6;
 const SYMBOL_INFO_MAX_WIDTH: u16 = 72;
 const SYMBOL_INFO_MAX_HEIGHT: u16 = 12;
+/// Hover text sits a column in from either side of its frame.
+const SYMBOL_INFO_PADDING: u16 = 1;
+
 pub fn symbol_info_content_width_limit(term_w: u16) -> usize {
-    SYMBOL_INFO_MAX_WIDTH.min(term_w.saturating_sub(4)) as usize
+    let chrome = 2 + SYMBOL_INFO_PADDING * 2;
+    SYMBOL_INFO_MAX_WIDTH.min(term_w.saturating_sub(chrome + 2)) as usize
 }
 
 pub fn draw_symbol_info_popup(
@@ -44,23 +62,22 @@ pub fn draw_symbol_info_popup(
         return Ok(None);
     }
     let (term_w, term_h) = window.get_size();
-    if term_w < 8 || term_h < 4 {
+    if term_w < 12 || term_h < 4 {
         return Ok(None);
     }
     let display_lines = &popup.display_lines;
-    let available_right = term_w.saturating_sub(cursor_x.saturating_add(2));
     let content_width = display_lines
         .iter()
         .map(|line| text_width(&line.text) as u16)
         .max()
         .unwrap_or(24)
         .clamp(24, SYMBOL_INFO_MAX_WIDTH)
-        .min(term_w.saturating_sub(4));
-    let x = if available_right >= content_width.saturating_add(2) {
-        cursor_x.saturating_add(1)
-    } else {
-        cursor_x.saturating_sub(content_width.saturating_add(3))
-    };
+        .min(symbol_info_content_width_limit(term_w) as u16);
+    let inner_w = content_width + SYMBOL_INFO_PADDING * 2;
+    // Beside the cursor where it fits, otherwise as far right as it can go.
+    let x = cursor_x
+        .saturating_add(1)
+        .min(term_w.saturating_sub(inner_w + 2));
     let inner_h = (display_lines.len() as u16).clamp(1, SYMBOL_INFO_MAX_HEIGHT);
     let max_scroll = display_lines.len().saturating_sub(inner_h as usize);
     let scroll = popup.scroll.min(max_scroll);
@@ -71,13 +88,14 @@ pub fn draw_symbol_info_popup(
         cursor_y.saturating_sub(inner_h.saturating_add(2))
     };
     let title = popup_title(PopupKind::Information, popup.title, style.icons_enabled);
-    let layout = draw_popup_frame_at(
+    let layout = draw_popup_frame_with_meta(
         window,
         x,
         y,
-        content_width,
+        inner_w,
         inner_h,
         &title,
+        None,
         PopupChrome::finder(style),
     )?;
     let mut mouse = PopupMouseLayout::new(MousePopup::SymbolInfo);
@@ -100,6 +118,13 @@ pub fn draw_symbol_info_popup(
     {
         draw_symbol_info_line(&mut view, idx as u16, line, content_width as usize, style)?;
     }
+    draw_popup_scrollbar(
+        window,
+        layout,
+        (0, inner_h),
+        (scroll, inner_h as usize, display_lines.len()),
+        style,
+    )?;
     Ok(Some(mouse))
 }
 
@@ -145,7 +170,7 @@ fn draw_symbol_info_line(
         window,
         LineViewport {
             row,
-            column: 0,
+            column: SYMBOL_INFO_PADDING,
             scroll_x: 0,
             width: max_width,
         },
@@ -440,25 +465,34 @@ pub fn draw_diagnostics_popup(
         style.finder.min_width,
         style.finder.min_height,
     );
+    let (x, y) = anchored_popup_origin(term_w, term_h, inner_w, inner_h);
     let title = popup_title(
         PopupKind::Diagnostics,
         DIAGNOSTICS_TITLE,
         style.icons_enabled,
     );
-    let layout = draw_anchored_popup_frame(
+    let summary = diagnostics_summary(
+        popup.entries.iter().map(|entry| entry.severity),
+        frame_meta_room(inner_w, &title),
+    );
+    let layout = draw_popup_frame_with_meta(
         window,
-        term_w,
-        term_h,
+        x,
+        y,
         inner_w,
         inner_h,
         &title,
+        Some((&summary, style.finder.dim)),
         PopupChrome::finder(style),
     )?;
     let mut mouse = PopupMouseLayout::new(MousePopup::Diagnostics);
     mouse.add_frame(layout);
+    let mut scrollbars = Vec::new();
     let mut view = popup_window_view(window, layout);
-    let summary = format!("{} diagnostics", popup.entries.len());
-    let _ = draw_section_header(&mut view, 0, &summary, style.finder.query_title)?;
+    if popup.entries.is_empty() {
+        draw_empty_state(&mut view, 0, "No diagnostics", style)?;
+        return Ok(mouse);
+    }
     let diagnostics_active = popup.focus == DiagnosticsPopupFocus::Diagnostics;
 
     let detail_rows = if popup.code_actions.is_some() {
@@ -468,16 +502,14 @@ pub fn draw_diagnostics_popup(
     } else {
         0
     };
-    let split_reserved_rows = if popup.code_actions.is_some() { 6 } else { 0 };
-    let reserved_rows = if split_reserved_rows > 0 {
-        split_reserved_rows
+    let reserved_rows = if popup.code_actions.is_some() {
+        CODE_ACTIONS_SPLIT_ROWS
     } else if detail_rows > 0 {
         detail_rows.saturating_add(1)
     } else {
         0
     };
     let list_capacity = (view.height as usize)
-        .saturating_sub(1)
         .saturating_sub(reserved_rows)
         .clamp(1, DIAGNOSTIC_VISIBLE_ROWS);
     let mut start = popup.scroll.min(popup.entries.len());
@@ -491,22 +523,27 @@ pub fn draw_diagnostics_popup(
             .saturating_sub(list_capacity);
     }
     let end = (start + list_capacity).min(popup.entries.len());
+    let list_rows = (end - start).min(view.height as usize) as u16;
     mouse.scrolls.push((
         MouseRect {
             x: view.x_offset,
-            y: view.y_offset + 1,
+            y: view.y_offset,
             width: view.width,
-            height: (list_capacity as u16).min(view.height.saturating_sub(1)),
+            height: (list_capacity as u16).min(view.height),
         },
         MouseScroll::List,
     ));
+    scrollbars.push((
+        (0, list_rows),
+        (start, list_rows as usize, popup.entries.len()),
+    ));
     let location_width = popup.entries[start..end]
         .iter()
-        .map(|entry| format!("{}:{}", entry.line + 1, entry.col + 1).len())
+        .map(|entry| text_width(&diagnostic_location(entry.line, entry.col)))
         .max()
-        .unwrap_or(0);
+        .unwrap_or(0) as u16;
     for (visible_idx, entry) in popup.entries[start..end].iter().enumerate() {
-        let row = visible_idx as u16 + 1;
+        let row = visible_idx as u16;
         if row >= view.height {
             break;
         }
@@ -520,145 +557,149 @@ pub fn draw_diagnostics_popup(
             },
         );
         let selected = idx == popup.selected;
-        if selected {
-            let fill = " ".repeat(view.width.saturating_sub(2) as usize);
-            let highlight = if diagnostics_active {
-                style.finder.selected
-            } else {
-                style.finder.dim
-            };
-            view.write_str_styled(row, 1, &fill, highlight.into())?;
-        }
-
-        let highlight = if diagnostics_active {
-            style.finder.selected
-        } else {
-            style.finder.dim
-        };
-        let row_colors = selection_aware_color(style.finder.text, highlight, selected);
-        let dim_colors = selection_aware_color(style.finder.dim, highlight, selected);
-        let severity_colors =
-            selection_aware_color(severity_color(style, entry.severity), highlight, selected);
-
-        let marker = if selected { "› " } else { "  " };
-        let location = format!("{}:{}", entry.line + 1, entry.col + 1);
-        let location = format!("{location:>location_width$}");
-        let glyph = severity_glyph(entry.severity, style.icons_enabled);
-        let prefix_w = text_width(marker)
-            .saturating_add(location_width)
-            .saturating_add(1)
-            .saturating_add(text_width(glyph))
-            .saturating_add(1);
-
-        view.write_str_styled(row, 1, marker, dim_colors.into())?;
-        view.write_str_styled(row, 3, &location, dim_colors.into())?;
-        view.write_str_styled(row, 3 + location_width as u16, " ", row_colors.into())?;
+        let base = draw_list_row_background(&mut view, row, selected, diagnostics_active, style)?;
+        let muted = style.finder.dim.with_colors(style.finder.dim.fg, base.bg);
+        let severity = severity_color(style, entry.severity);
         view.write_str_styled(
             row,
-            4 + location_width as u16,
-            glyph,
-            severity_colors.into(),
-        )?;
-        view.write_str_styled(
-            row,
-            4 + location_width as u16 + text_width(glyph) as u16,
-            " ",
-            row_colors.into(),
+            LIST_BADGE_COL,
+            severity_glyph(entry.severity, style.icons_enabled),
+            severity.with_colors(severity.fg, base.bg).into(),
         )?;
 
-        let message_w = view.width.saturating_sub(prefix_w as u16).saturating_sub(3) as usize;
-        let action_hint = if selected && popup.code_actions.is_none() {
-            Some("[a]")
-        } else {
-            None
-        };
-        let action_hint_width = action_hint.map_or(0, |hint| text_width(hint) as u16);
-        let message_w = message_w.saturating_sub(action_hint_width as usize + 1);
-        let message = clip_text_to_cells(&entry.summary, message_w);
-        view.write_str_styled(row, prefix_w as u16 + 1, &message, row_colors.into())?;
-        if let Some(hint) = action_hint
-            && action_hint_width.saturating_add(2) < view.width
-        {
-            let hint_col = view
-                .width
-                .saturating_sub(action_hint_width.saturating_add(1));
-            view.write_str_styled(row, hint_col, hint, dim_colors.into())?;
+        let location_col = view
+            .width
+            .saturating_sub(location_width.saturating_add(ROW_END_PADDING));
+        let message_w = location_col.saturating_sub(LIST_TEXT_COL + COLUMN_GAP) as usize;
+        view.write_str_styled(
+            row,
+            LIST_TEXT_COL,
+            &clip_with_ellipsis(&entry.summary, message_w),
+            base.into(),
+        )?;
+        if message_w > 0 {
+            let location = diagnostic_location(entry.line, entry.col);
+            let location = format!("{location:>width$}", width = location_width as usize);
+            view.write_str_styled(row, location_col, &location, muted.into())?;
         }
     }
 
-    let separator_row = 1u16.saturating_add((end.saturating_sub(start)) as u16);
+    let separator_row = list_rows;
     if let Some(code_actions) = popup.code_actions.as_ref() {
-        if separator_row < view.height {
-            let actions = draw_diagnostics_code_actions_split(
-                &mut view,
-                separator_row,
-                code_actions,
-                popup.focus == DiagnosticsPopupFocus::CodeActions,
-                style,
-            )?;
-            mouse.clicks.extend(actions.clicks);
-            mouse.scrolls.extend(actions.scrolls);
-        }
-    } else if detail_rows > 0 {
-        if separator_row < view.height {
-            draw_popup_view_divider(&mut view, separator_row, style.finder.dim)?;
-        }
-
-        if let Some(selected) = popup.entries.get(popup.selected) {
-            let title_row = separator_row.saturating_add(1);
-            if title_row < view.height {
-                let title = format!(
-                    "{} {}:{}",
-                    severity_glyph(selected.severity, style.icons_enabled),
-                    selected.line + 1,
-                    selected.col + 1
-                );
-                view.write_str_styled(
-                    title_row,
-                    1,
-                    &clip_text_to_cells(&title, view.width.saturating_sub(2) as usize),
-                    style
-                        .section_title
-                        .overlay(severity_color(style, selected.severity).into()),
-                )?;
-            }
-
-            let detail_width = view.width.saturating_sub(2) as usize;
-            let wrapped = wrap_text_to_cells(&selected.message, detail_width);
-            let visible_rows = (detail_rows as u16).min(view.height.saturating_sub(title_row + 1));
-            mouse.scrolls.push((
-                MouseRect {
-                    x: view.x_offset + 1,
-                    y: view.y_offset + title_row + 1,
-                    width: view.width.saturating_sub(2),
-                    height: visible_rows,
-                },
-                MouseScroll::Details,
-            ));
-            let detail_scroll = popup
-                .detail_scroll
-                .min(wrapped.len().saturating_sub(usize::from(visible_rows)));
-            for (idx, line) in wrapped
-                .into_iter()
-                .skip(detail_scroll)
-                .take(detail_rows)
-                .enumerate()
-            {
-                let row = title_row.saturating_add(1 + idx as u16);
-                if row >= view.height {
-                    break;
-                }
-                view.write_str_styled(
-                    row,
-                    1,
-                    &clip_text_to_cells(&line, detail_width),
-                    style.finder.text.into(),
-                )?;
-            }
-        }
+        let (actions, scrollbar) = draw_diagnostics_code_actions_split(
+            &mut view,
+            separator_row,
+            code_actions,
+            popup.focus == DiagnosticsPopupFocus::CodeActions,
+            style,
+        )?;
+        mouse.clicks.extend(actions.clicks);
+        mouse.scrolls.extend(actions.scrolls);
+        scrollbars.extend(scrollbar);
+    } else if detail_rows > 0
+        && let Some(selected) = popup.entries.get(popup.selected)
+    {
+        scrollbars.extend(draw_diagnostic_detail(
+            &mut view,
+            separator_row,
+            selected,
+            popup.detail_scroll,
+            &mut mouse,
+            style,
+        )?);
     }
 
+    for (track, rows) in scrollbars {
+        draw_popup_scrollbar(window, layout, track, rows, style)?;
+    }
     Ok(mouse)
+}
+
+/// Draws the selected diagnostic in full below the list: its severity and
+/// position, with the quick-fix key at the right, then the wrapped message.
+/// Returns the message's scrollbar.
+fn draw_diagnostic_detail(
+    view: &mut WindowView<'_>,
+    separator_row: u16,
+    entry: &DiagnosticsPopupEntry,
+    detail_scroll: usize,
+    mouse: &mut PopupMouseLayout,
+    style: &UiStyle,
+) -> minui::Result<Option<Scrollbar>> {
+    let header_row = separator_row.saturating_add(1);
+    if header_row >= view.height {
+        return Ok(None);
+    }
+    draw_popup_view_divider(view, separator_row, style.finder.border)?;
+
+    let severity = severity_color(style, entry.severity);
+    view.write_str_styled(
+        header_row,
+        LIST_BADGE_COL,
+        severity_glyph(entry.severity, style.icons_enabled),
+        severity.into(),
+    )?;
+    let name = severity_name(entry.severity);
+    view.write_str_styled(
+        header_row,
+        LIST_TEXT_COL,
+        name,
+        severity.overlay(style.section_title.into()),
+    )?;
+    let location_col = LIST_TEXT_COL + text_width(name) as u16 + COLUMN_GAP;
+    let location = diagnostic_location(entry.line, entry.col);
+    view.write_str_styled(header_row, location_col, &location, style.finder.dim.into())?;
+    let hint_w = text_width(QUICK_FIX_KEY) + 1 + text_width(QUICK_FIX_HINT);
+    let hint_col = view.width.saturating_sub(hint_w as u16 + ROW_END_PADDING);
+    if hint_col > location_col + text_width(&location) as u16 + COLUMN_GAP {
+        view.write_str_styled(
+            header_row,
+            hint_col,
+            QUICK_FIX_KEY,
+            style.finder.text.bold().into(),
+        )?;
+        view.write_str_styled(
+            header_row,
+            hint_col + text_width(QUICK_FIX_KEY) as u16 + 1,
+            QUICK_FIX_HINT,
+            style.finder.dim.into(),
+        )?;
+    }
+
+    let body_row = header_row.saturating_add(1);
+    let body_rows = view.height.saturating_sub(body_row);
+    let body_width = view.width.saturating_sub(LIST_TEXT_COL + ROW_END_PADDING) as usize;
+    if body_rows == 0 || body_width == 0 {
+        return Ok(None);
+    }
+    let wrapped = wrap_text_to_cells(&entry.message, body_width);
+    mouse.scrolls.push((
+        MouseRect {
+            x: view.x_offset + LIST_TEXT_COL,
+            y: view.y_offset + body_row,
+            width: body_width as u16,
+            height: body_rows,
+        },
+        MouseScroll::Details,
+    ));
+    let first = detail_scroll.min(wrapped.len().saturating_sub(usize::from(body_rows)));
+    for (idx, line) in wrapped
+        .iter()
+        .skip(first)
+        .take(usize::from(body_rows))
+        .enumerate()
+    {
+        view.write_str_styled(
+            body_row + idx as u16,
+            LIST_TEXT_COL,
+            &clip_text_to_cells(line, body_width),
+            style.finder.text.into(),
+        )?;
+    }
+    Ok(Some((
+        (body_row, body_rows),
+        (first, usize::from(body_rows), wrapped.len()),
+    )))
 }
 
 pub fn draw_code_actions_popup(
@@ -667,7 +708,7 @@ pub fn draw_code_actions_popup(
     window: &mut dyn Window,
 ) -> minui::Result<PopupMouseLayout> {
     let (term_w, term_h) = window.get_size();
-    let (inner_w, inner_h) = popup_inner_size(
+    let (inner_w, max_inner_h) = popup_inner_size(
         term_w,
         term_h,
         style.finder.width_percent,
@@ -675,35 +716,51 @@ pub fn draw_code_actions_popup(
         style.finder.min_width,
         style.finder.min_height,
     );
+    // The popup fits its actions, below a line naming what they fix.
+    let context_rows = if popup.title.is_empty() { 0 } else { 2 };
+    let inner_h = (context_rows
+        + popup
+            .entries
+            .len()
+            .clamp(1, usize::from(CODE_ACTION_VISIBLE_ROWS)) as u16)
+        .min(max_inner_h);
+    let (x, y) = anchored_popup_origin(term_w, term_h, inner_w, inner_h);
     let title = popup_title(
         PopupKind::CodeActions,
         CODE_ACTIONS_TITLE,
         style.icons_enabled,
     );
-    let layout = draw_anchored_popup_frame(
+    let count = match popup.entries.len() {
+        1 => "1 action".to_string(),
+        count => format!("{count} actions"),
+    };
+    let layout = draw_popup_frame_with_meta(
         window,
-        term_w,
-        term_h,
+        x,
+        y,
         inner_w,
         inner_h,
         &title,
+        Some((&count, style.finder.dim)),
         PopupChrome::finder(style),
     )?;
     let mut view = popup_window_view(window, layout);
-    let summary = format!("{} actions", popup.entries.len());
-    let _ = draw_section_header(&mut view, 0, &summary, style.finder.query_title)?;
-
-    if view.height > 2 {
+    let list_start_row = if context_rows > 0 && view.height > context_rows {
         view.write_str_styled(
-            1,
-            1,
-            &clip_text_to_cells(&popup.title, view.width.saturating_sub(2) as usize),
-            style.section_title.overlay(style.finder.dim.into()),
+            0,
+            LIST_BADGE_COL,
+            &clip_with_ellipsis(
+                &popup.title,
+                view.width.saturating_sub(LIST_BADGE_COL + ROW_END_PADDING) as usize,
+            ),
+            style.finder.dim.into(),
         )?;
-    }
-
-    let list_start_row = if view.height > 2 { 2 } else { 1 };
-    let mut mouse = draw_code_action_entries(
+        draw_popup_view_divider(&mut view, 1, style.finder.border)?;
+        context_rows
+    } else {
+        0
+    };
+    let (mut mouse, scrollbar) = draw_code_action_entries(
         &mut view,
         list_start_row,
         popup.entries.as_slice(),
@@ -712,7 +769,9 @@ pub fn draw_code_actions_popup(
         true,
         style,
     )?;
-
+    if let Some((track, rows)) = scrollbar {
+        draw_popup_scrollbar(window, layout, track, rows, style)?;
+    }
     mouse.add_frame(layout);
     Ok(mouse)
 }
@@ -723,43 +782,63 @@ fn draw_diagnostics_code_actions_split(
     pane: &DiagnosticsCodeActionsPane,
     active: bool,
     style: &UiStyle,
-) -> minui::Result<PopupMouseLayout> {
-    if separator_row >= view.height {
-        return Ok(PopupMouseLayout::new(MousePopup::Diagnostics));
+) -> minui::Result<(PopupMouseLayout, Option<Scrollbar>)> {
+    let empty = PopupMouseLayout::new(MousePopup::Diagnostics);
+    let header_row = separator_row.saturating_add(1);
+    if header_row >= view.height {
+        return Ok((empty, None));
     }
-    draw_popup_view_divider(view, separator_row, style.finder.dim)?;
-    let title_row = separator_row.saturating_add(1);
-    if title_row >= view.height {
-        return Ok(PopupMouseLayout::new(MousePopup::Diagnostics));
-    }
-    let title_colors = if active {
+    draw_popup_view_divider(view, separator_row, style.finder.border)?;
+    let header_style = if active {
         style.finder.query_title
     } else {
         style.finder.dim
     };
     view.write_str_styled(
-        title_row,
-        1,
-        &clip_text_to_cells(&pane.title, view.width.saturating_sub(2) as usize),
-        style.section_title.overlay(title_colors.into()),
+        header_row,
+        LIST_BADGE_COL,
+        QUICK_FIXES_TITLE,
+        style.section_title.overlay(header_style.into()),
     )?;
-    if pane.loading {
-        let message_row = title_row.saturating_add(1);
-        if message_row < view.height {
+    // What the fixes are for follows the header, muted, then their count.
+    let count = if pane.loading || pane.entries.is_empty() {
+        String::new()
+    } else {
+        pane.entries.len().to_string()
+    };
+    let count_w = text_width(&count) as u16;
+    let count_col = view.width.saturating_sub(count_w + ROW_END_PADDING);
+    let context_col = LIST_BADGE_COL + text_width(QUICK_FIXES_TITLE) as u16 + COLUMN_GAP;
+    let context_w = count_col
+        .saturating_sub(context_col)
+        .saturating_sub(if count.is_empty() { 0 } else { COLUMN_GAP });
+    if context_w > 0 {
+        view.write_str_styled(
+            header_row,
+            context_col,
+            &clip_with_ellipsis(&pane.title, usize::from(context_w)),
+            style.finder.dim.into(),
+        )?;
+        view.write_str_styled(header_row, count_col, &count, style.finder.dim.into())?;
+    }
+    let list_start_row = header_row.saturating_add(1);
+    if pane.loading || pane.entries.is_empty() {
+        let message = if pane.loading {
+            "Loading quick fixes…"
+        } else {
+            "No quick fixes"
+        };
+        if list_start_row < view.height {
             view.write_str_styled(
-                message_row,
-                1,
-                &clip_text_to_cells(
-                    "Loading quick fixes...",
-                    view.width.saturating_sub(2) as usize,
-                ),
-                style.finder.dim.into(),
+                list_start_row,
+                LIST_TEXT_COL,
+                &clip_text_to_cells(message, view.width.saturating_sub(LIST_TEXT_COL) as usize),
+                style.finder.dim.italic().into(),
             )?;
         }
-        return Ok(PopupMouseLayout::new(MousePopup::Diagnostics));
+        return Ok((empty, None));
     }
-    let list_start_row = title_row.saturating_add(1);
-    let mut mouse = draw_code_action_entries(
+    let (mut mouse, scrollbar) = draw_code_action_entries(
         view,
         list_start_row,
         pane.entries.as_slice(),
@@ -780,29 +859,33 @@ fn draw_diagnostics_code_actions_split(
     for (_, scroll) in &mut mouse.scrolls {
         *scroll = MouseScroll::Actions;
     }
-    Ok(mouse)
+    Ok((mouse, scrollbar))
 }
 
+/// Draws code actions from `list_start_row` down: a star marks the preferred
+/// fix, and each action's kind sits muted at the right. Returns the list's
+/// scrollbar.
 fn draw_code_action_entries(
     view: &mut WindowView<'_>,
     list_start_row: u16,
-    entries: &[crate::app::state::CodeActionPopupEntry],
+    entries: &[CodeActionPopupEntry],
     selected_index: usize,
     scroll: usize,
     active: bool,
     style: &UiStyle,
-) -> minui::Result<PopupMouseLayout> {
+) -> minui::Result<(PopupMouseLayout, Option<Scrollbar>)> {
     let mut mouse = PopupMouseLayout::new(MousePopup::CodeActions);
+    let available_rows = view.height.saturating_sub(list_start_row);
     mouse.scrolls.push((
         MouseRect {
             x: view.x_offset,
             y: view.y_offset.saturating_add(list_start_row),
             width: view.width,
-            height: view.height.saturating_sub(list_start_row),
+            height: available_rows,
         },
         MouseScroll::List,
     ));
-    let list_capacity = view.height.saturating_sub(list_start_row).clamp(1, 12) as usize;
+    let list_capacity = available_rows.clamp(1, CODE_ACTION_VISIBLE_ROWS) as usize;
     let mut start = scroll.min(entries.len());
     if selected_index < start {
         start = selected_index;
@@ -813,11 +896,6 @@ fn draw_code_action_entries(
             .saturating_sub(list_capacity);
     }
     let end = (start + list_capacity).min(entries.len());
-    let highlight = if active {
-        style.finder.selected
-    } else {
-        style.finder.dim
-    };
 
     for (visible_idx, entry) in entries[start..end].iter().enumerate() {
         let row = list_start_row.saturating_add(visible_idx as u16);
@@ -838,35 +916,90 @@ fn draw_code_action_entries(
             },
         ));
         let selected = idx == selected_index;
-        if selected {
-            let fill = " ".repeat(view.width.saturating_sub(2) as usize);
-            view.write_str_styled(row, 1, &fill, highlight.into())?;
+        let base = draw_list_row_background(view, row, selected, active, style)?;
+        if entry.preferred {
+            let badge = style.popup.marker;
+            view.write_str_styled(
+                row,
+                LIST_BADGE_COL,
+                PREFERRED_BADGE,
+                badge.with_colors(badge.fg, base.bg).into(),
+            )?;
         }
 
-        let row_colors = selection_aware_color(style.finder.text, highlight, selected);
-        let dim_colors = selection_aware_color(style.finder.dim, highlight, selected);
-        let marker = if selected { "› " } else { "  " };
-        let badge = if entry.preferred { "★ " } else { "" };
-        let title = format!("{badge}{}", entry.title);
-        let kind = entry.kind.as_deref().unwrap_or("action");
-        let kind_text = format!("[{kind}]");
-        let kind_width = text_width(&kind_text) as u16;
-        let kind_col = view.width.saturating_sub(kind_width.saturating_add(1));
-
-        view.write_str_styled(row, 1, marker, dim_colors.into())?;
-        let title_width = kind_col.saturating_sub(4) as usize;
+        let kind = entry.kind.as_deref().unwrap_or_default();
+        let kind_w = text_width(kind) as u16;
+        let kind_col = view.width.saturating_sub(kind_w + ROW_END_PADDING);
+        let title_end = if kind.is_empty() {
+            view.width.saturating_sub(ROW_END_PADDING)
+        } else {
+            kind_col.saturating_sub(COLUMN_GAP)
+        };
+        let title_w = title_end.saturating_sub(LIST_TEXT_COL) as usize;
         view.write_str_styled(
             row,
-            3,
-            &clip_text_to_cells(&title, title_width),
-            row_colors.into(),
+            LIST_TEXT_COL,
+            &clip_with_ellipsis(&entry.title, title_w),
+            base.into(),
         )?;
-        if kind_col > 3 {
-            view.write_str_styled(row, kind_col, &kind_text, dim_colors.into())?;
+        if !kind.is_empty() && title_w > 0 {
+            let muted = style.finder.dim.with_colors(style.finder.dim.fg, base.bg);
+            view.write_str_styled(row, kind_col, kind, muted.into())?;
         }
     }
 
-    Ok(mouse)
+    let shown = (end - start).min(usize::from(available_rows));
+    Ok((
+        mouse,
+        Some((
+            (list_start_row, shown as u16),
+            (start, shown, entries.len()),
+        )),
+    ))
+}
+
+/// Counts diagnostics by severity, most severe first, such as
+/// "2 errors · 1 warning", or gives just the total when that is wider than
+/// `max_width`.
+fn diagnostics_summary(
+    severities: impl Iterator<Item = DiagnosticSeverity>,
+    max_width: usize,
+) -> String {
+    const NAMES: [(&str, &str); 4] = [
+        ("error", "errors"),
+        ("warning", "warnings"),
+        ("info", "info"),
+        ("hint", "hints"),
+    ];
+    let mut counts = [0usize; 4];
+    for severity in severities {
+        counts[severity.sort_rank() as usize] += 1;
+    }
+    let summary = counts
+        .iter()
+        .zip(NAMES)
+        .filter(|(count, _)| **count > 0)
+        .map(|(&count, (one, many))| format!("{count} {}", if count == 1 { one } else { many }))
+        .collect::<Vec<_>>()
+        .join(" · ");
+    if text_width(&summary) <= max_width {
+        summary
+    } else {
+        format!("{} total", counts.iter().sum::<usize>())
+    }
+}
+
+fn diagnostic_location(line: usize, col: usize) -> String {
+    format!("{}:{}", line + 1, col + 1)
+}
+
+fn severity_name(severity: DiagnosticSeverity) -> &'static str {
+    match severity {
+        DiagnosticSeverity::Error => "Error",
+        DiagnosticSeverity::Warning => "Warning",
+        DiagnosticSeverity::Information => "Info",
+        DiagnosticSeverity::Hint => "Hint",
+    }
 }
 
 fn severity_glyph(severity: DiagnosticSeverity, icons_enabled: bool) -> &'static str {

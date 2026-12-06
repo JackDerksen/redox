@@ -300,6 +300,8 @@ todo_test = "#9bb4bc"
 "finder.hotkey" = { fg = "#bb9dbd", bg = "#252530" }
 "finder.preview_title" = "#9bb4bc"
 "finder.preview_path" = "#606079"
+"popup.marker" = "#bb9dbd"
+"popup.scrollbar" = "#606079"
 "perf.border" = "#878787"
 "perf.title" = "#c3c3d5"
 "perf.text" = "#cdcdcd"

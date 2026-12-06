@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::ui::UiStyle;
-use crate::ui::helpers::proportional_size;
+use crate::ui::helpers::{clip_text_right_to_cells, proportional_size, text_width};
 
 const POPUP_TAB_POLICY: TabPolicy = TabPolicy::Fixed(4);
 const POPUP_ANCHOR_WIDTH_PERCENT: u16 = 65;
@@ -327,19 +327,6 @@ pub fn popup_inner_size(
     (popup_w.saturating_sub(2), popup_h.saturating_sub(2))
 }
 
-pub fn draw_anchored_popup_frame(
-    window: &mut dyn Window,
-    term_w: u16,
-    term_h: u16,
-    inner_w: u16,
-    inner_h: u16,
-    title: &str,
-    chrome: PopupChrome,
-) -> minui::Result<PopupLayout> {
-    let (x, y) = anchored_popup_origin(term_w, term_h, inner_w, inner_h);
-    draw_popup_frame_at(window, x, y, inner_w, inner_h, title, chrome)
-}
-
 pub fn anchored_popup_origin(term_w: u16, term_h: u16, inner_w: u16, inner_h: u16) -> (u16, u16) {
     let popup_w = inner_w.saturating_add(2);
     let x = term_w.saturating_sub(popup_w) / 2;
@@ -372,6 +359,41 @@ pub fn draw_popup_frame_at(
     title: &str,
     chrome: PopupChrome,
 ) -> minui::Result<PopupLayout> {
+    draw_popup_frame_with_meta(window, x, y, inner_w, inner_h, title, None, chrome)
+}
+
+/// Columns between a frame's corner and its title or meta label: a rule cell and a space.
+const FRAME_LABEL_INSET: u16 = 2;
+
+/// Cells a frame's labels can take in its top border: its insets on both
+/// sides, plus a space after the text.
+pub fn frame_label_room(inner_w: u16) -> usize {
+    inner_w
+        .saturating_add(2)
+        .saturating_sub(FRAME_LABEL_INSET * 2 + 2) as usize
+}
+
+/// Cells a frame's meta can take beside `title`. The title keeps up to half
+/// the border, and the meta has the rest.
+pub fn frame_meta_room(inner_w: u16, title: &str) -> usize {
+    let label_room = frame_label_room(inner_w);
+    let title_w = text_width(title).min(label_room / 2);
+    label_room.saturating_sub(title_w + 2)
+}
+
+/// Draws a popup frame. The title sits at the top left, set off by a space on
+/// either side; `meta`, such as a count, sits at the top right in its own style.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_popup_frame_with_meta(
+    window: &mut dyn Window,
+    x: u16,
+    y: u16,
+    inner_w: u16,
+    inner_h: u16,
+    title: &str,
+    meta: Option<(&str, TextStyle)>,
+    chrome: PopupChrome,
+) -> minui::Result<PopupLayout> {
     let popup_w = inner_w.saturating_add(2);
     let popup_h = inner_h.saturating_add(2);
     let horizontal = "─".repeat(popup_w.saturating_sub(2) as usize);
@@ -396,10 +418,47 @@ pub fn draw_popup_frame_at(
         )?;
     }
 
-    if popup_w > 3 {
-        let title_max = popup_w.saturating_sub(4) as usize;
-        let title_text = clip_with_ellipsis(title, title_max);
-        window.write_str_styled(y, x + 2, &title_text, minui::Style::from(chrome.title))?;
+    let label_room = frame_label_room(inner_w);
+    let meta = meta
+        .filter(|(text, _)| !text.is_empty())
+        .map(|(text, style)| {
+            (
+                clip_with_ellipsis(text, frame_meta_room(inner_w, title)),
+                style,
+            )
+        });
+    let meta_w = meta
+        .as_ref()
+        .map_or(0, |(text, _)| text_width(text).saturating_add(2));
+    if !title.is_empty() && label_room > 0 {
+        let room = label_room.saturating_sub(meta_w);
+        let title_text = clip_with_ellipsis(title, room);
+        if !title_text.is_empty() {
+            let title_x = x + FRAME_LABEL_INSET;
+            let title_w = text_width(&title_text) as u16;
+            window.write_str_styled(y, title_x, " ", chrome.border.into())?;
+            window.write_str_styled(
+                y,
+                title_x + 1,
+                &title_text,
+                minui::Style::from(chrome.title),
+            )?;
+            window.write_str_styled(y, title_x + 1 + title_w, " ", chrome.border.into())?;
+        }
+    }
+    if let Some((text, style)) = meta {
+        let text_w = text_width(&text) as u16;
+        let meta_x = x
+            .saturating_add(popup_w)
+            .saturating_sub(FRAME_LABEL_INSET + 2 + text_w);
+        window.write_str_styled(y, meta_x, " ", chrome.border.into())?;
+        window.write_str_styled(
+            y,
+            meta_x + 1,
+            &text,
+            style.with_colors(style.fg, chrome.border.bg).into(),
+        )?;
+        window.write_str_styled(y, meta_x + 1 + text_w, " ", chrome.border.into())?;
     }
 
     if inner_w > 0 && inner_h > 0 {
@@ -464,19 +523,6 @@ pub fn selection_aware_color(base: TextStyle, selected: TextStyle, is_selected: 
     } else {
         base
     }
-}
-
-pub fn draw_section_header(
-    window: &mut WindowView<'_>,
-    row: u16,
-    text: &str,
-    colors: TextStyle,
-) -> minui::Result<u16> {
-    if row >= window.height {
-        return Ok(row);
-    }
-    window.write_str_styled(row, 1, text, minui::Style::from(colors))?;
-    Ok(row.saturating_add(1))
 }
 
 /// Writes `text` clipped to `width` cells.
@@ -546,23 +592,190 @@ fn popup_anchor_top_padding(term_h: u16) -> u16 {
     ((u32::from(term_h) * u32::from(available_percent)) / 200) as u16
 }
 
-fn clip_with_ellipsis(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
+/// Clips `text` to `max_cells`, ending it with `…` when anything is cut.
+pub fn clip_with_ellipsis(text: &str, max_cells: usize) -> String {
+    if text_width(text) <= max_cells {
         return text.to_string();
     }
-
-    if max_chars <= 3 {
-        return text.chars().take(max_chars).collect();
+    if max_cells <= 1 {
+        return clip_text_to_cells(text, max_cells);
     }
-
-    let mut clipped: String = text.chars().take(max_chars - 3).collect();
-    clipped.push_str("...");
+    let mut clipped = clip_text_to_cells(text, max_cells - 1)
+        .trim_end()
+        .to_string();
+    clipped.push('…');
     clipped
+}
+
+/// Clips `text` to `max_cells` from the left, starting it with `…` when anything
+/// is cut, so a path keeps its most specific end.
+pub fn clip_with_leading_ellipsis(text: &str, max_cells: usize) -> String {
+    if text_width(text) <= max_cells {
+        return text.to_string();
+    }
+    if max_cells <= 1 {
+        return clip_text_right_to_cells(text, max_cells);
+    }
+    format!(
+        "…{}",
+        clip_text_right_to_cells(text, max_cells - 1).trim_start()
+    )
+}
+
+/// The marker beside a selected list row, matching the tab bar's active tab.
+pub const SELECTED_ROW_MARKER: &str = "▎";
+/// The column of a list row's badge, such as a pin or a severity, beside the
+/// marker.
+pub const LIST_BADGE_COL: u16 = 1;
+/// The first column of a list row's text, after the badge and a space.
+pub const LIST_TEXT_COL: u16 = 3;
+
+/// Fills `row` with the selection band when `selected`, and draws its marker in
+/// the first column. Returns the base style for the row's text.
+pub fn draw_list_row_background(
+    view: &mut WindowView<'_>,
+    row: u16,
+    selected: bool,
+    active: bool,
+    style: &UiStyle,
+) -> minui::Result<TextStyle> {
+    if !selected || row >= view.height {
+        return Ok(style.finder.text);
+    }
+    let band = style.finder.text.selected(style.finder.selected);
+    view.write_str_styled(row, 0, &" ".repeat(view.width as usize), band.into())?;
+    let marker = if active {
+        style.popup.marker
+    } else {
+        style.finder.dim
+    };
+    view.write_str_styled(
+        row,
+        0,
+        SELECTED_ROW_MARKER,
+        marker.with_colors(marker.fg, band.bg).into(),
+    )?;
+    Ok(band)
+}
+
+/// Draws a quiet, centred message in an empty list, such as "No matches".
+pub fn draw_empty_state(
+    view: &mut WindowView<'_>,
+    top: u16,
+    message: &str,
+    style: &UiStyle,
+) -> minui::Result<()> {
+    if top >= view.height {
+        return Ok(());
+    }
+    let message = clip_text_to_cells(message, view.width as usize);
+    let col = view.width.saturating_sub(text_width(&message) as u16) / 2;
+    let row = top + view.height.saturating_sub(top + 1) / 2;
+    view.write_str_styled(row, col, &message, style.finder.dim.italic().into())
+}
+
+/// Draws a scrollbar thumb over the right border of `layout`, when `total`
+/// rows don't all fit in the `visible` ones starting at `first`. `top` and
+/// `height` place the track within the frame's inner rows.
+pub fn draw_popup_scrollbar(
+    window: &mut dyn Window,
+    layout: PopupLayout,
+    (top, height): (u16, u16),
+    (first, visible, total): (usize, usize, usize),
+    style: &UiStyle,
+) -> minui::Result<()> {
+    let Some((offset, length)) = scrollbar_thumb(height, first, visible, total) else {
+        return Ok(());
+    };
+    let x = layout.x.saturating_add(layout.outer_w()).saturating_sub(1);
+    let y = layout.y.saturating_add(1).saturating_add(top);
+    let thumb = style
+        .popup
+        .scrollbar
+        .with_colors(style.popup.scrollbar.fg, style.finder.border.bg);
+    for row in offset..offset + length {
+        window.write_str_styled(y + row, x, "┃", thumb.into())?;
+    }
+    Ok(())
+}
+
+/// The thumb's offset and length in a `track`-row scrollbar, or `None` when
+/// everything fits.
+pub fn scrollbar_thumb(
+    track: u16,
+    first: usize,
+    visible: usize,
+    total: usize,
+) -> Option<(u16, u16)> {
+    if track == 0 || visible == 0 || total <= visible {
+        return None;
+    }
+    let track_f = f32::from(track);
+    let length = ((visible as f32 / total as f32) * track_f)
+        .round()
+        .clamp(1.0, track_f) as u16;
+    let max_first = total - visible;
+    let travel = track - length;
+    let offset =
+        ((first.min(max_first) as f32 / max_first as f32) * f32::from(travel)).round() as u16;
+    Some((offset.min(travel), length))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frame_titles_and_meta_sit_in_the_top_border_with_spaces() {
+        let mut window = crate::tests::TestWindow::new(30, 4);
+        let style = UiStyle::default();
+        draw_popup_frame_with_meta(
+            &mut window,
+            0,
+            0,
+            28,
+            2,
+            "Diagnostics",
+            Some(("12", style.finder.dim)),
+            PopupChrome::finder(&style),
+        )
+        .unwrap();
+        assert_eq!(
+            window.row_text(0),
+            format!("╭─ Diagnostics {} 12 ─╮", "─".repeat(9))
+        );
+        draw_popup_frame_with_meta(
+            &mut window,
+            0,
+            0,
+            28,
+            2,
+            "A very long title that cannot fit",
+            Some(("3/9", style.finder.dim)),
+            PopupChrome::finder(&style),
+        )
+        .unwrap();
+        assert_eq!(window.row_text(0), "╭─ A very long title… ─ 3/9 ─╮");
+    }
+
+    #[test]
+    fn scrollbar_thumbs_track_the_visible_window() {
+        assert_eq!(scrollbar_thumb(10, 0, 10, 10), None);
+        assert_eq!(scrollbar_thumb(10, 0, 5, 20), Some((0, 3)));
+        assert_eq!(scrollbar_thumb(10, 15, 5, 20), Some((7, 3)));
+        assert_eq!(scrollbar_thumb(10, 99, 5, 20), Some((7, 3)));
+        assert_eq!(scrollbar_thumb(4, 50, 1, 1000), Some((0, 1)));
+    }
+
+    #[test]
+    fn ellipses_keep_the_most_useful_end() {
+        assert_eq!(clip_with_ellipsis("abcdef", 6), "abcdef");
+        assert_eq!(clip_with_ellipsis("abcdef", 4), "abc…");
+        assert_eq!(
+            clip_with_leading_ellipsis("~/dev/redox/src/", 9),
+            "…dox/src/"
+        );
+    }
 
     #[test]
     fn mouse_text_targets_preserve_graphemes_and_blank_space_after_scrolling() {

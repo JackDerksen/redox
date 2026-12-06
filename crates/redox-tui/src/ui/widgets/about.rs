@@ -1,3 +1,5 @@
+use crate::ui::helpers::text_width;
+use crate::ui::style::muted_text_color;
 use crate::ui::text_style::TextStyle;
 use crate::ui::widgets::popup::write_clipped_line;
 use minui::widgets::Widget;
@@ -33,13 +35,23 @@ pub(crate) fn draw_about_popup_view(
     let inner_w = layout.inner_w;
     let left = 2u16.min(inner_w.saturating_sub(1));
     let max_line_w = inner_w.saturating_sub(left);
-    let repo_line = format!("{:<13} {}", "GitHub:", popup.repo_url);
-    let crates_line = format!("{:<16} {}", "Crates.io:", popup.crates_url);
-    let site_line = format!("{:<16} {}", "More of my work:", popup.site_url);
+    // Links share one label column; labels are muted so the links lead.
+    let links = [
+        ("GitHub", popup.repo_url.as_str()),
+        ("Crates.io", popup.crates_url.as_str()),
+        ("More of my work", popup.site_url.as_str()),
+    ];
+    let label_w = links
+        .iter()
+        .map(|(label, _)| text_width(label))
+        .max()
+        .unwrap_or(0);
+    let [repo_line, crates_line, site_line] =
+        links.map(|(label, url)| format!("{label:<label_w$}  {url}"));
     let muted_text = style
         .about
         .text
-        .with_colors(style.theme.light_gray, style.about.text.bg);
+        .with_colors(muted_text_color(style.theme), style.about.text.bg);
     let content_height = about_content_height(
         max_line_w,
         &popup.message,
@@ -69,8 +81,8 @@ pub(crate) fn draw_about_popup_view(
         &mut view,
         top.saturating_add(1),
         left.saturating_add(6),
-        &format!("- v{}", popup.version),
-        style.about.text,
+        &format!("v{}", popup.version),
+        muted_text,
         inner_w.saturating_sub(left.saturating_add(7)),
     )?;
     write_clipped_line(
@@ -92,30 +104,26 @@ pub(crate) fn draw_about_popup_view(
         style.about.text,
     )?;
     row = row.saturating_add(1);
-    row = write_wrapped_block(
-        &mut view,
-        row,
-        left,
-        max_line_w,
-        &repo_line,
-        style.about.text,
-    )?;
-    row = write_wrapped_block(
-        &mut view,
-        row,
-        left,
-        max_line_w,
-        &crates_line,
-        style.about.text,
-    )?;
-    let _ = write_wrapped_block(
-        &mut view,
-        row.saturating_add(1),
-        left,
-        max_line_w,
-        &site_line,
-        muted_text,
-    )?;
+    for (index, (label, url)) in links.iter().enumerate() {
+        // The last link, to other work, sits apart from the editor's own.
+        if index == links.len() - 1 {
+            row = row.saturating_add(1);
+        }
+        if row >= view.height {
+            break;
+        }
+        let url_col = left.saturating_add(label_w as u16 + 2);
+        write_clipped_line(&mut view, row, left, label, muted_text, max_line_w)?;
+        write_clipped_line(
+            &mut view,
+            row,
+            url_col,
+            url,
+            style.about.text,
+            inner_w.saturating_sub(url_col),
+        )?;
+        row = row.saturating_add(1);
+    }
     let status = build_editor_status_bar(state, style);
     status.draw(window)?;
 

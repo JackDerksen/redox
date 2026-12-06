@@ -531,3 +531,26 @@ fn tab_close_command_closes_the_current_or_numbered_tab() {
     keys(&mut state, ":tab close! 1\n");
     assert!(state.tab_entries().is_empty(), "{:?}", labels(&state));
 }
+
+#[test]
+fn about_links_start_in_one_column() {
+    let _lock = lock();
+    let mut state = EditorState::new(EditorSession::open_initial_unnamed().unwrap());
+    keys(&mut state, ":about\n");
+    let window = draw(&mut state, 120, 32);
+    let columns: Vec<usize> = ["github.com", "crates.io", "viis.dev"]
+        .into_iter()
+        .map(|url| {
+            (0..32)
+                .find_map(|row| {
+                    let text = window.row_text(row);
+                    text.find(url).map(|byte| text[..byte].chars().count())
+                })
+                .unwrap_or_else(|| panic!("{url} is not on the about page"))
+        })
+        .collect();
+    assert!(
+        columns.windows(2).all(|pair| pair[0] == pair[1]),
+        "{columns:?}"
+    );
+}

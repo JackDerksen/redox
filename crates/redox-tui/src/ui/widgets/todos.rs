@@ -13,17 +13,16 @@ use crate::ui::render::LineViewport;
 use crate::ui::syntax::draw_line_with_syntax;
 use crate::ui::text_style::TextStyle;
 use crate::ui::widgets::finder::{
-    PREVIEW_THRESHOLD_COLS, compute_finder_popup_layout, finder_input_cursor_offset,
-    finder_input_view,
+    PREVIEW_THRESHOLD_COLS, compute_finder_popup_layout, draw_preview_frame, draw_query_prompt,
+    finder_input_cursor_offset, finder_input_view, match_counter, preview_gutter,
 };
 use crate::ui::widgets::popup::{
     MousePopup, MouseRect, MouseScroll, MouseTarget, PopupChrome, PopupMouseLayout,
-    clip_text_to_cells, draw_popup_frame_at, popup_inner_size, popup_window_view,
+    clip_text_to_cells, draw_empty_state, draw_list_row_background, draw_popup_frame_at,
+    draw_popup_scrollbar, popup_inner_size, popup_window_view,
 };
 
 const TITLE: &str = "Todos";
-const PREVIEW_TITLE: &str = "Preview";
-const SELECTED_MARKER: &str = "›";
 const GUIDE: &str = "│";
 const ALL_TAB: &str = "All";
 /// The kind tabs and a blank row sit above the list.
@@ -99,7 +98,14 @@ pub(crate) fn draw_todo_popup(
         popup.scroll_start,
     );
     if popup.rows.is_empty() {
-        draw_empty_state(&mut list_view, popup, style)?;
+        let label = if popup.scanning && popup.total_count == 0 {
+            "Searching…"
+        } else if popup.total_count == 0 {
+            "No todos"
+        } else {
+            "No matches"
+        };
+        draw_empty_state(&mut list_view, LIST_HEADER_ROWS, label, style)?;
     }
     for (offset, row) in popup.rows.iter().skip(start).take(visible_rows).enumerate() {
         let row_index = start + offset;
@@ -134,17 +140,20 @@ pub(crate) fn draw_todo_popup(
             TodoPopupRow::Gap => {}
         }
     }
+    draw_popup_scrollbar(
+        window,
+        list_layout,
+        (LIST_HEADER_ROWS, visible_rows as u16),
+        (start, visible_rows, popup.rows.len()),
+        style,
+    )?;
 
     if let Some(preview_frame) = layout.preview {
-        let preview_layout = draw_popup_frame_at(
-            window,
-            preview_frame.x,
-            preview_frame.y,
-            preview_frame.inner_w,
-            preview_frame.inner_h,
-            &popup_title(PopupKind::FilePreview, PREVIEW_TITLE, style.icons_enabled),
-            PopupChrome::finder_preview(style),
-        )?;
+        let title = popup.preview.as_ref().map_or_else(
+            || crate::ui::widgets::finder::PREVIEW_TITLE.to_owned(),
+            |preview| format!("{}:{}", preview.title, preview.target_line + 1),
+        );
+        let preview_layout = draw_preview_frame(window, preview_frame, &title, style)?;
         mouse.add_frame(preview_layout);
         if let Some(preview) = &popup.preview {
             let mut preview_view = popup_window_view(window, preview_layout);
@@ -163,8 +172,8 @@ pub(crate) fn draw_todo_popup(
     )?;
     mouse.add_frame(query_layout);
     let mut query_view = popup_window_view(window, query_layout);
-    let input_col = draw_query_prefix(&mut query_view, style)?;
-    let counter = format!("{}/{}", popup.match_count, popup.total_count);
+    let input_col = draw_query_prompt(&mut query_view, style)?;
+    let counter = match_counter(popup.match_count, popup.total_count);
     let counter_w = text_width(&counter) as u16 + 1;
     let fits_counter = input_col + counter_w + 5 <= query_view.width;
     if fits_counter {
@@ -202,30 +211,6 @@ pub(crate) fn draw_todo_popup(
         visible: true,
     });
     Ok(mouse)
-}
-
-fn draw_empty_state(
-    view: &mut WindowView<'_>,
-    popup: &TodoPopup,
-    style: &UiStyle,
-) -> minui::Result<()> {
-    let label = if popup.scanning && popup.total_count == 0 {
-        "<searching…>"
-    } else if popup.total_count == 0 {
-        "<no todos>"
-    } else {
-        "<no matches>"
-    };
-    let label = clip_text_to_cells(label, view.width as usize);
-    let col = view.width.saturating_sub(text_width(&label) as u16) / 2;
-    let row = LIST_HEADER_ROWS + view.height.saturating_sub(LIST_HEADER_ROWS) / 2;
-    view.write_str_styled(row, col, &label, style.finder.dim.into())
-}
-
-/// The prompt. Returns where the query text starts.
-fn draw_query_prefix(view: &mut WindowView<'_>, style: &UiStyle) -> minui::Result<u16> {
-    view.write_str_styled(0, 1, "❯", style.finder.prompt.into())?;
-    Ok(3)
 }
 
 /// Tabs for every kind, then each kind the query matches, with the active one filled in.
@@ -308,7 +293,7 @@ fn draw_file_row(
     col += text_width(directory) as u16;
     view.write_str_styled(row, col, name, style.finder.text.bold().into())?;
     col += text_width(name) as u16 + 1;
-    let count_style = TextStyle::new(style.theme.light_gray, style.theme.dark_gray);
+    let count_style = TextStyle::new(style.finder.dim.fg, style.theme.dark_gray);
     view.write_str_styled(row, col, &count, count_style.into())
 }
 
@@ -319,19 +304,10 @@ fn draw_item_row(
     selected: bool,
     style: &UiStyle,
 ) -> minui::Result<()> {
-    let base = if selected {
-        style.finder.text.selected(style.finder.selected)
-    } else {
-        style.finder.text
-    };
+    let base = draw_list_row_background(view, row, selected, true, style)?;
     let dim = style.finder.dim.with_colors(style.finder.dim.fg, base.bg);
-    if selected {
-        view.write_str_styled(row, 0, &" ".repeat(view.width as usize), base.into())?;
-        view.write_str_styled(row, GUIDE_COL, SELECTED_MARKER, base.into())?;
-    } else {
-        let guide = TextStyle::new(style.theme.mid_gray, Color::Transparent);
-        view.write_str_styled(row, GUIDE_COL, GUIDE, guide.into())?;
-    }
+    let guide = TextStyle::new(style.theme.mid_gray, base.bg);
+    view.write_str_styled(row, GUIDE_COL, GUIDE, guide.into())?;
     let pill = format!(
         " {:<width$} ",
         item.kind.label(),
@@ -370,23 +346,16 @@ fn draw_preview(
     preview: &TodoPreview,
     style: &UiStyle,
 ) -> minui::Result<()> {
-    let title = format!("{}:{}", preview.title, preview.target_line + 1);
-    view.write_str_styled(
-        0,
-        0,
-        &clip_text_to_cells(&title, view.width as usize),
-        Style::from(style.finder.preview_path),
-    )?;
-    let visible_rows = view.height.saturating_sub(1) as usize;
+    let visible_rows = view.height as usize;
     // The todo sits a third of the way down, with what leads up to it above.
     let first_line = preview
         .target_line
         .saturating_sub(visible_rows / 3)
         .min(preview.lines.len().saturating_sub(visible_rows));
     let last_line = (first_line + visible_rows).min(preview.lines.len());
-    let number_w = last_line.to_string().len() as u16;
-    let text_col = number_w + 2;
-    let width = view.width.saturating_sub(text_col) as usize;
+    let gutter = preview_gutter(last_line);
+    let text_col = gutter.text_col;
+    let width = view.width.saturating_sub(text_col + 1) as usize;
     // The todo's line sits on a band, like the selection in the list.
     let band = style.finder.selected.bg;
     let mut band_style = *style;
@@ -397,7 +366,7 @@ fn draw_preview(
     }
     for (offset, line) in preview.lines[first_line..last_line].iter().enumerate() {
         let line_index = first_line + offset;
-        let row = offset as u16 + 1;
+        let row = offset as u16;
         let is_target = line_index == preview.target_line;
         let (number_style, line_style, text) = if is_target {
             let text = style.finder.text.with_colors(style.finder.text.fg, band);
@@ -406,13 +375,12 @@ fn draw_preview(
         } else {
             (style.gutter_line_number, style, style.finder.text)
         };
-        let number = format!("{:>width$}", line_index + 1, width = number_w as usize);
         let number_bg = if is_target { band } else { Color::Transparent };
-        view.write_str_styled(
+        gutter.draw_number(
+            view,
             row,
-            0,
-            &number,
-            number_style.with_colors(number_style.fg, number_bg).into(),
+            line_index,
+            number_style.with_colors(number_style.fg, number_bg),
         )?;
         draw_line_with_syntax(
             view,
