@@ -191,6 +191,11 @@ impl EditorState {
                 .and_then(|explorer| self.git.repo_discovery_deadline(&explorer.dir_path)),
             self.sidebar_root()
                 .and_then(|root| self.git.repo_discovery_deadline(root)),
+            self.explorer
+                .as_ref()
+                .and_then(|explorer| self.git.repo_change_deadline(&explorer.dir_path)),
+            self.sidebar_root()
+                .and_then(|root| self.git.repo_change_deadline(root)),
             background_pending.then_some(now + BACKGROUND_POLL_INTERVAL),
             self.terminal.needs_polling().then_some(
                 now + if self.terminal.is_visible() {
@@ -402,6 +407,78 @@ mod tests {
             Some(super::super::git::GitFileStatusKind::Added)
         );
         assert_eq!(state.git.repo_discovery_deadline(&nested), None);
+    }
+
+    #[test]
+    fn sidebar_git_statuses_follow_commits_and_focus_from_outside() {
+        use super::super::git::GitFileStatusKind;
+        let _guard = super::super::global_test_state_lock().lock().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args([
+                    "-c",
+                    "user.name=Redox",
+                    "-c",
+                    "user.email=redox@example.invalid",
+                ])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        let path = root.join("notes.txt");
+        std::fs::write(&path, "one\n").unwrap();
+        git(&["add", "notes.txt"]);
+        git(&["commit", "-q", "-m", "first"]);
+        std::fs::write(&path, "two\n").unwrap();
+
+        let mut state = EditorState::new(EditorSession::open_initial_unnamed().unwrap());
+        state.set_sidebar_root_for_test(root.clone());
+        state.open_sidebar(false);
+        settle(&mut state);
+        assert_eq!(
+            state.git.status_for_path(&path),
+            Some(GitFileStatusKind::Modified)
+        );
+
+        // An unchanged repository is checked without asking Git again.
+        let check = state.git.repo_change_deadline(&root).unwrap();
+        assert!(
+            state
+                .next_wake_deadline(Instant::now())
+                .is_some_and(|deadline| deadline <= check)
+        );
+        state.update_background(check);
+        assert!(!state.git.has_pending_work());
+
+        // A commit made elsewhere shows at the next check.
+        git(&["commit", "-q", "-am", "second"]);
+        state.update_background(check);
+        assert!(!state.git.has_pending_work(), "checks are throttled");
+        let check = state.git.repo_change_deadline(&root).unwrap();
+        state.update_background(check);
+        assert!(state.git.has_pending_work());
+        settle(&mut state);
+        assert_eq!(state.git.status_for_path(&path), None);
+
+        // Edits made elsewhere show when the terminal regains focus.
+        std::fs::write(root.join("new.txt"), "new\n").unwrap();
+        crate::event_loop::decode_editor_input(
+            &mut state,
+            &minui::input::KeyboardHandler::new(),
+            crossterm::event::Event::FocusGained,
+        );
+        settle(&mut state);
+        assert_eq!(
+            state.git.status_for_path(&root.join("new.txt")),
+            Some(GitFileStatusKind::Added)
+        );
     }
 
     #[test]

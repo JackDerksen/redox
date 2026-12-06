@@ -447,6 +447,7 @@ impl EditorState {
         if !self.sidebar.focused && !self.sidebar_has_unsaved_changes() {
             // Pick up changes made outside Redox.
             self.rebuild_sidebar(None);
+            self.git.mark_repo_file_statuses_stale();
         }
         self.sidebar.focused = true;
         self.sidebar.synced_buffer = Some(self.session.active_id());

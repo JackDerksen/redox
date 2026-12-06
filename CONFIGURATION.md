@@ -577,9 +577,11 @@ A directory with unsaved changes inside cannot be collapsed until they are
 written or undone. `:` commands, the finder, `<leader>x`, pin slots, zen, and
 custom command bindings work while the tree has focus. Opening a file returns
 focus to the editor. While it has no unsaved edits, the tree refreshes after
-saves and explorer writes and whenever it regains focus. Changed files and
-folders have their names coloured by Git status, and open files with problems
-show their error or warning count. With `mouse = true`, click a file to open
+saves and explorer writes, whenever it regains focus, and when the terminal
+window regains focus. Changed files and folders have their names coloured by
+Git status, and open files with problems show their error or warning count.
+The colours follow commits, staging, and checkouts made outside Redox within
+about half a second. With `mouse = true`, click a file to open
 it, click a directory to expand or collapse it, scroll the tree with the wheel,
 and drag its edge to resize it.
 

@@ -466,6 +466,12 @@ pub(crate) fn decode_editor_input(
             state.request_redraw();
             Event::Unknown
         }
+        crossterm::event::Event::FocusGained => {
+            // Files and commits may have changed in another program.
+            state.mark_git_repo_statuses_stale();
+            state.request_redraw();
+            Event::Unknown
+        }
         crossterm::event::Event::Paste(text) => Event::Paste(text),
         crossterm::event::Event::Resize(width, height) => Event::Resize { width, height },
         _ => Event::Unknown,
@@ -478,7 +484,14 @@ pub(crate) fn read_editor_input(
     timeout: Option<Duration>,
 ) -> minui::Result<Option<Event>> {
     if state.terminal.is_focused() {
-        state.terminal.read_input(window, &mut state.input, timeout)
+        let event = state
+            .terminal
+            .read_input(window, &mut state.input, timeout)?;
+        if state.terminal.take_focus_gained() {
+            state.mark_git_repo_statuses_stale();
+            state.request_redraw();
+        }
+        Ok(event)
     } else {
         if let Some(timeout) = timeout
             && !crossterm::event::poll(timeout)?
