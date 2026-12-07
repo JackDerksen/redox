@@ -198,12 +198,14 @@ fn heal(body: &mut Value, context: &CursorContext) {
     }
 }
 
-/// llama.vim's sampler chain. The `infill` sampler folds the end-of-text
-/// probability in, so the model stops cleanly instead of rambling.
+/// Always takes the likeliest token, as the OpenAI-style request does with
+/// temperature 0. Sampling from the top 40 as llama.vim does gave shorter
+/// suggestions that were less often right or complete on real code, and a
+/// different answer each time a spot was asked about. The `infill` sampler
+/// stays, so the model's own end of text ends the answer.
 fn llama_sampling(body: &mut Value) {
-    body["samplers"] = json!(["top_k", "top_p", "infill"]);
-    body["top_k"] = json!(40);
-    body["top_p"] = json!(0.99);
+    body["samplers"] = json!(["top_k", "infill"]);
+    body["top_k"] = json!(1);
     body["cache_prompt"] = json!(true);
     body["stream"] = json!(false);
 }
@@ -378,7 +380,8 @@ mod tests {
         assert_eq!(body["stop"], json!(["\n"]));
         assert_eq!(body["n_indent"], 0);
         assert_eq!(body["cache_prompt"], true);
-        assert_eq!(body["samplers"], json!(["top_k", "top_p", "infill"]));
+        assert_eq!(body["samplers"], json!(["top_k", "infill"]));
+        assert_eq!(body["top_k"], 1);
     }
 
     #[test]
