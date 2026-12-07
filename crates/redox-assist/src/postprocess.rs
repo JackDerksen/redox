@@ -44,19 +44,21 @@ pub fn clean_completion(raw: &str, context: &CursorContext) -> Option<String> {
 
 /// Where the suggestion leaves the cursor's block, or starts repeating the
 /// code already below the cursor.
+///
+/// A line repeats the code below only when its indent matches too: the `}`
+/// that closes a loop inside the suggestion is not the `}` under the cursor.
 fn block_end(lines: &[&str], context: &CursorContext) -> usize {
     let next_code = context
         .next_lines
         .iter()
-        .map(|line| line.trim())
-        .find(|line| !line.is_empty());
+        .map(|line| line.trim_end())
+        .find(|line| !line.trim().is_empty());
     for (index, line) in lines.iter().enumerate().skip(1) {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
+        if line.trim().is_empty() {
             continue;
         }
         let indent = line.chars().take_while(|c| matches!(c, ' ' | '\t')).count();
-        if indent < context.indent || next_code == Some(trimmed) {
+        if indent < context.indent || next_code == Some(line.trim_end()) {
             return index;
         }
     }
@@ -137,6 +139,16 @@ mod tests {
         assert_eq!(
             clean_completion(raw, &ctx).as_deref(),
             Some("\n    total += x;")
+        );
+    }
+
+    #[test]
+    fn a_nested_closing_brace_is_not_the_one_below_the_cursor() {
+        let ctx = context("", &["}", "", "fn main() {"], 4, MULTI);
+        let raw = "for word in words {\n        count += 1;\n    }\n    count\n}\nfn main() {";
+        assert_eq!(
+            clean_completion(raw, &ctx).as_deref(),
+            Some("for word in words {\n        count += 1;\n    }\n    count")
         );
     }
 
