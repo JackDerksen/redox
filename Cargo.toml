@@ -15,6 +15,7 @@ path = "src/main.rs"
 
 [workspace]
 members = [
+    "crates/redox-assist",
     "crates/redox-core",
     "crates/redox-lsp",
     "crates/redox-tui",

@@ -1,0 +1,16 @@
+[package]
+name = "redox-assist"
+version = "0.1.0"
+edition = "2024"
+description = "Local-model inline code suggestions for Redox"
+license = "MIT"
+repository = "https://github.com/JackDerksen/redox"
+readme = "README.md"
+keywords = ["editor", "completion", "llm", "code"]
+categories = ["development-tools", "text-editors"]
+
+[dependencies]
+redox-core = { version = "0.10.0", path = "../redox-core" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+thiserror = "2.0.20"

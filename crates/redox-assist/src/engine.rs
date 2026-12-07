@@ -1,0 +1,697 @@
+//! [`Assist`]: the one object a frontend holds.
+//!
+//! The frontend decides *when* to ask (after a pause in typing, in insert
+//! mode) and draws what comes back. `Assist` decides what to send, keeps the
+//! server and worker running, and turns answers into [`Suggestion`]s.
+//!
+//! Every method returns at once. Answers arrive through [`Assist::poll`], which
+//! the frontend calls each frame while [`Assist::is_busy`] is true.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use redox_core::{Pos, TextBuffer};
+
+use crate::backend::{CompletionBackend, CompletionRequest, HttpBackend, Timings};
+use crate::chunks::ChunkRing;
+use crate::config::AssistConfig;
+use crate::context::{ContextLimits, CursorContext, cache_key, cursor_context};
+use crate::error::AssistError;
+use crate::exclude::ExcludeList;
+use crate::fim::FimTemplate;
+use crate::http::Endpoint;
+use crate::models::{self, ModelSpec};
+use crate::postprocess::clean_completion;
+use crate::server::{ManagedServer, ModelSource, ServerLaunch, ServerState};
+use crate::suggestion::{Suggestion, SuggestionCache};
+use crate::worker::{AssistWorker, Job};
+
+const CACHE_ENTRIES: usize = 256;
+const MAX_LINE_CHARS: usize = 1024;
+const FALLBACK_CTX_SIZE: u32 = 16_384;
+
+/// A buffer at the moment a suggestion is asked for.
+#[derive(Debug, Clone)]
+pub struct Snapshot {
+    /// Identifies the buffer, for example `BufferId::get()`.
+    pub buffer_key: u64,
+    /// The buffer's edit version. The suggestion only applies to it.
+    pub version: u64,
+    /// The path the model sees; relative to the project reads best. `None`
+    /// for a buffer that was never saved.
+    pub path: Option<PathBuf>,
+    /// A clone of the buffer; cloning shares the underlying rope.
+    pub buffer: TextBuffer,
+    pub cursor: Pos,
+}
+
+/// What the status bar should say.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AssistStatus {
+    /// Not started.
+    Off,
+    /// Stopped after sitting idle; the next request starts it again.
+    Sleeping,
+    /// The server is starting, downloading the model or loading it.
+    Starting,
+    Ready,
+    /// The server or the last request failed. Requests are still tried, and
+    /// a success clears this.
+    Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RequestOutcome {
+    /// Answered from the cache: show it now.
+    Cached(Suggestion),
+    /// Sent. The answer arrives through [`Assist::poll`].
+    Sent,
+    Skipped(SkipReason),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkipReason {
+    Disabled,
+    /// Not started, or the model is still loading.
+    NotReady,
+    /// The file matches `assist.exclude`.
+    Excluded,
+    /// The cursor is mid-word or in front of code.
+    NotHere,
+    /// The model already had nothing to suggest at this exact spot.
+    NothingToSuggest,
+    /// A warm-up would cancel a real request.
+    Busy,
+}
+
+#[derive(Debug)]
+struct InFlight {
+    id: u64,
+    buffer_key: u64,
+    version: u64,
+    anchor: Pos,
+    cache_key: u64,
+    context: CursorContext,
+    warm: bool,
+}
+
+#[derive(Debug)]
+pub struct Assist {
+    config: AssistConfig,
+    model: Option<&'static ModelSpec>,
+    template: FimTemplate,
+    limits: ContextLimits,
+    exclude: ExcludeList,
+    ring: ChunkRing,
+    cache: SuggestionCache,
+    log_path: Option<PathBuf>,
+    worker: Option<AssistWorker>,
+    server: Option<ManagedServer>,
+    in_flight: Option<InFlight>,
+    next_id: u64,
+    failure: Option<String>,
+    last_timings: Option<Timings>,
+    last_used: Instant,
+    asleep: bool,
+}
+
+impl Assist {
+    /// Checks `config` without starting anything.
+    ///
+    /// `config.model` must be a built-in model id, or a Hugging Face
+    /// `repo:quant` (anything with a `/`), unless `model_path` is set or the
+    /// server isn't managed.
+    pub fn new(config: AssistConfig) -> Result<Self, AssistError> {
+        let model = models::model(&config.model);
+        if model.is_none()
+            && config.managed
+            && config.model_path.is_none()
+            && !config.model.contains('/')
+        {
+            return Err(AssistError::UnknownModel(
+                config.model.clone(),
+                models::model_ids(),
+            ));
+        }
+        if !config.managed {
+            Endpoint::parse(&config.endpoint)?;
+        }
+        let template = config
+            .template
+            .or(model.map(|spec| spec.template))
+            .unwrap_or(FimTemplate::Qwen);
+        let limits = ContextLimits {
+            prefix_lines: config.prefix_lines,
+            suffix_lines: config.suffix_lines,
+            max_lines: config.max_lines.max(1),
+            max_line_chars: MAX_LINE_CHARS,
+        };
+        Ok(Self {
+            model,
+            template,
+            limits,
+            exclude: ExcludeList::new(&config.exclude),
+            ring: ChunkRing::new(config.ring_chunks, config.chunk_lines),
+            cache: SuggestionCache::new(CACHE_ENTRIES),
+            log_path: None,
+            worker: None,
+            server: None,
+            in_flight: None,
+            next_id: 0,
+            failure: None,
+            last_timings: None,
+            last_used: Instant::now(),
+            asleep: false,
+            config,
+        })
+    }
+
+    pub fn config(&self) -> &AssistConfig {
+        &self.config
+    }
+
+    /// The built-in model in use, if `config.model` names one.
+    pub fn model(&self) -> Option<&'static ModelSpec> {
+        self.model
+    }
+
+    /// How long typing should pause before [`Assist::request`].
+    pub fn debounce(&self) -> Duration {
+        Duration::from_millis(self.config.debounce_ms)
+    }
+
+    /// Where a managed server writes its output. Takes effect on the next
+    /// start.
+    pub fn set_log_path(&mut self, path: Option<PathBuf>) {
+        self.log_path = path;
+    }
+
+    /// Starts the managed server (or connects to `endpoint`) and the worker.
+    /// Returns while the model is still loading; see [`Assist::status`].
+    pub fn start(&mut self) -> Result<(), AssistError> {
+        if self.worker.is_some() {
+            return Ok(());
+        }
+        let endpoint = if self.config.managed {
+            let server = ManagedServer::spawn(&self.server_launch())?;
+            let endpoint = server.endpoint().clone();
+            self.server = Some(server);
+            endpoint
+        } else {
+            Endpoint::parse(&self.config.endpoint)?
+        };
+        let backend = HttpBackend::new(
+            endpoint,
+            self.config.api,
+            self.template,
+            self.config.model.clone(),
+            Duration::from_millis(self.config.request_timeout_ms),
+        );
+        self.start_with_backend(Box::new(backend))
+    }
+
+    /// Starts with a backend of the caller's choosing and no managed server.
+    pub fn start_with_backend(
+        &mut self,
+        backend: Box<dyn CompletionBackend>,
+    ) -> Result<(), AssistError> {
+        self.worker = Some(AssistWorker::spawn(backend)?);
+        self.asleep = false;
+        self.failure = None;
+        self.last_used = Instant::now();
+        Ok(())
+    }
+
+    /// Stops everything and starts again, clearing any failure. Use it after
+    /// the server exits, or to apply a changed log path.
+    pub fn restart(&mut self) -> Result<(), AssistError> {
+        self.stop();
+        self.failure = None;
+        self.start()
+    }
+
+    /// Cancels any request and stops the worker and the managed server.
+    pub fn stop(&mut self) {
+        self.in_flight = None;
+        // The worker first, so its request fails fast rather than on a
+        // server that is being killed.
+        self.worker = None;
+        self.server = None;
+        self.asleep = false;
+    }
+
+    pub fn status(&self) -> AssistStatus {
+        if self.worker.is_none() {
+            return match (&self.failure, self.asleep) {
+                (Some(message), _) => AssistStatus::Failed(message.clone()),
+                (None, true) => AssistStatus::Sleeping,
+                (None, false) => AssistStatus::Off,
+            };
+        }
+        match self.server.as_ref().map(ManagedServer::state) {
+            Some(ServerState::Starting) => return AssistStatus::Starting,
+            Some(ServerState::Exited(message)) => return AssistStatus::Failed(message),
+            Some(ServerState::Ready) | None => {}
+        }
+        match &self.failure {
+            Some(message) => AssistStatus::Failed(message.clone()),
+            None => AssistStatus::Ready,
+        }
+    }
+
+    /// Asks for a suggestion at the snapshot's cursor, cancelling any
+    /// earlier request.
+    pub fn request(&mut self, snapshot: &Snapshot) -> RequestOutcome {
+        self.send(snapshot, false)
+    }
+
+    /// Sends the context without generating anything, so the server caches
+    /// the prompt and the next real request is fast. Use it when a buffer
+    /// gains focus or the editor goes idle. Skipped while a real request is
+    /// in flight.
+    pub fn warm(&mut self, snapshot: &Snapshot) -> RequestOutcome {
+        if self.is_busy() {
+            return RequestOutcome::Skipped(SkipReason::Busy);
+        }
+        self.send(snapshot, true)
+    }
+
+    fn send(&mut self, snapshot: &Snapshot, warm: bool) -> RequestOutcome {
+        if !self.config.enabled {
+            return RequestOutcome::Skipped(SkipReason::Disabled);
+        }
+        if self.asleep {
+            if let Err(error) = self.start() {
+                self.failure = Some(error.to_string());
+            }
+            return RequestOutcome::Skipped(SkipReason::NotReady);
+        }
+        if !self.can_send() {
+            return RequestOutcome::Skipped(SkipReason::NotReady);
+        }
+        if snapshot
+            .path
+            .as_deref()
+            .is_some_and(|path| self.exclude.matches(path))
+        {
+            return RequestOutcome::Skipped(SkipReason::Excluded);
+        }
+        let Some(context) = cursor_context(&snapshot.buffer, snapshot.cursor, &self.limits) else {
+            return RequestOutcome::Skipped(SkipReason::NotHere);
+        };
+        self.last_used = Instant::now();
+        let path = display_path(snapshot.path.as_deref());
+        let key = cache_key(&path, &context);
+        if !warm && let Some(text) = self.cache.get(key) {
+            self.cancel();
+            if text.is_empty() {
+                return RequestOutcome::Skipped(SkipReason::NothingToSuggest);
+            }
+            return RequestOutcome::Cached(Suggestion::new(
+                snapshot.buffer_key,
+                snapshot.version,
+                snapshot.cursor,
+                text,
+            ));
+        }
+        let Some(worker) = &self.worker else {
+            return RequestOutcome::Skipped(SkipReason::NotReady);
+        };
+        let id = self.next_id;
+        self.next_id += 1;
+        worker.submit(Job {
+            id,
+            request: CompletionRequest {
+                path,
+                context: context.clone(),
+                extras: if self.config.extra_context {
+                    self.ring.chunks()
+                } else {
+                    Vec::new()
+                },
+                n_predict: if warm { 0 } else { self.config.n_predict },
+                max_predict_ms: self.config.max_predict_ms,
+            },
+        });
+        self.in_flight = Some(InFlight {
+            id,
+            buffer_key: snapshot.buffer_key,
+            version: snapshot.version,
+            anchor: snapshot.cursor,
+            cache_key: key,
+            context,
+            warm,
+        });
+        RequestOutcome::Sent
+    }
+
+    fn can_send(&self) -> bool {
+        self.worker.is_some()
+            && self
+                .server
+                .as_ref()
+                .is_none_or(|server| server.state() == ServerState::Ready)
+    }
+
+    /// Collects the answer to the latest request, if it has arrived and
+    /// left anything worth showing. Answers to cancelled requests are dropped.
+    pub fn poll(&mut self) -> Option<Suggestion> {
+        let mut ready = None;
+        while let Some(event) = self.worker.as_ref().and_then(AssistWorker::try_recv) {
+            if self
+                .in_flight
+                .as_ref()
+                .is_none_or(|in_flight| in_flight.id != event.id)
+            {
+                continue;
+            }
+            let Some(in_flight) = self.in_flight.take() else {
+                continue;
+            };
+            match event.result {
+                Ok(completion) => {
+                    self.failure = None;
+                    if completion.timings.is_some() {
+                        self.last_timings = completion.timings;
+                    }
+                    if in_flight.warm {
+                        continue;
+                    }
+                    let text = clean_completion(&completion.text, &in_flight.context);
+                    // Remember "nothing" too, so this spot isn't asked again.
+                    self.cache
+                        .insert(in_flight.cache_key, text.clone().unwrap_or_default());
+                    ready = text.map(|text| {
+                        Suggestion::new(
+                            in_flight.buffer_key,
+                            in_flight.version,
+                            in_flight.anchor,
+                            text,
+                        )
+                    });
+                }
+                Err(AssistError::Cancelled) => {}
+                Err(error) => self.failure = Some(error.to_string()),
+            }
+        }
+        ready
+    }
+
+    /// Cancels the request in flight, if any.
+    pub fn cancel(&mut self) {
+        if let Some(worker) = &self.worker {
+            worker.cancel();
+        }
+        self.in_flight = None;
+    }
+
+    /// True while an answer is awaited; poll until it isn't.
+    pub fn is_busy(&self) -> bool {
+        self.in_flight.is_some()
+    }
+
+    /// Timings of the last answer, for a performance overlay.
+    pub fn last_timings(&self) -> Option<Timings> {
+        self.last_timings
+    }
+
+    /// Remembers code around `line` of `buffer` as context for later
+    /// requests. Call it when leaving a buffer, and after a yank or save.
+    pub fn observe(&mut self, path: &Path, buffer: &TextBuffer, line: usize) -> bool {
+        if !self.config.extra_context || self.exclude.matches(path) {
+            return false;
+        }
+        self.ring.observe(&display_path(Some(path)), buffer, line)
+    }
+
+    /// Stops a managed server that has sat idle past
+    /// `assist.idle_shutdown_secs`. The next request starts it again.
+    pub fn maintain(&mut self, now: Instant) {
+        let idle = self.config.idle_shutdown_secs;
+        if idle == 0 || self.server.is_none() || self.is_busy() {
+            return;
+        }
+        if now.saturating_duration_since(self.last_used) >= Duration::from_secs(idle) {
+            self.stop();
+            self.asleep = true;
+        }
+    }
+
+    fn server_launch(&self) -> ServerLaunch {
+        let model = match (&self.config.model_path, self.model) {
+            (Some(path), _) => ModelSource::File(path.clone()),
+            (None, Some(spec)) => ModelSource::HuggingFace(spec.hf_arg()),
+            (None, None) => ModelSource::HuggingFace(self.config.model.clone()),
+        };
+        ServerLaunch {
+            executable: self.config.server_path.clone(),
+            model,
+            ctx_size: self
+                .config
+                .ctx_size
+                .or(self.model.map(|spec| spec.ctx_size))
+                .unwrap_or(FALLBACK_CTX_SIZE),
+            port: None,
+            log_path: self.log_path.clone(),
+            extra_args: self.config.server_args.clone(),
+        }
+    }
+}
+
+impl Drop for Assist {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn display_path(path: Option<&Path>) -> String {
+    path.map_or_else(
+        || "untitled".to_string(),
+        |path| path.to_string_lossy().replace('\\', "/"),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{Reply, ScriptedBackend};
+    use std::thread;
+
+    fn config() -> AssistConfig {
+        AssistConfig {
+            enabled: true,
+            managed: false,
+            ..AssistConfig::default()
+        }
+    }
+
+    fn started(replies: Vec<Reply>) -> (Assist, ScriptedBackend) {
+        let backend = ScriptedBackend::new(replies);
+        let mut assist = Assist::new(config()).unwrap();
+        assist
+            .start_with_backend(Box::new(backend.clone()))
+            .unwrap();
+        (assist, backend)
+    }
+
+    fn snapshot(text: &str, cursor: Pos) -> Snapshot {
+        Snapshot {
+            buffer_key: 1,
+            version: 3,
+            path: Some(PathBuf::from("src/main.rs")),
+            buffer: TextBuffer::from(text),
+            cursor,
+        }
+    }
+
+    fn settle(assist: &mut Assist) -> Option<Suggestion> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while assist.is_busy() {
+            if let Some(suggestion) = assist.poll() {
+                return Some(suggestion);
+            }
+            assert!(Instant::now() < deadline, "no answer");
+            thread::sleep(Duration::from_millis(2));
+        }
+        None
+    }
+
+    #[test]
+    fn asks_cleans_and_caches() {
+        let (mut assist, backend) = started(vec![Reply::Text("42;   \nmore")]);
+        let snap = snapshot("let x = ", Pos::new(0, 8));
+        assert_eq!(assist.request(&snap), RequestOutcome::Sent);
+        let suggestion = settle(&mut assist).unwrap();
+        assert_eq!(suggestion.text(), "42;");
+        assert!(suggestion.applies_at(1, 3, Pos::new(0, 8)));
+
+        match assist.request(&snap) {
+            RequestOutcome::Cached(cached) => assert_eq!(cached.text(), "42;"),
+            other => panic!("expected a cache hit, got {other:?}"),
+        }
+        assert_eq!(backend.seen().len(), 1);
+        assert_eq!(assist.status(), AssistStatus::Ready);
+    }
+
+    #[test]
+    fn remembers_spots_with_nothing_to_suggest() {
+        let (mut assist, backend) = started(vec![Reply::Text("   ")]);
+        let snap = snapshot("let x = ", Pos::new(0, 8));
+        assert_eq!(assist.request(&snap), RequestOutcome::Sent);
+        assert_eq!(settle(&mut assist), None);
+        assert_eq!(
+            assist.request(&snap),
+            RequestOutcome::Skipped(SkipReason::NothingToSuggest)
+        );
+        assert_eq!(backend.seen().len(), 1);
+    }
+
+    #[test]
+    fn a_newer_request_wins() {
+        let (mut assist, _) = started(vec![Reply::Hang, Reply::Text("b")]);
+        assist.request(&snapshot("let a = ", Pos::new(0, 8)));
+        thread::sleep(Duration::from_millis(20));
+        assist.request(&snapshot("let b = ", Pos::new(0, 8)));
+        let suggestion = settle(&mut assist).unwrap();
+        assert_eq!(suggestion.text(), "b");
+    }
+
+    #[test]
+    fn skips_where_a_suggestion_does_not_belong() {
+        let (mut assist, backend) = started(vec![]);
+        let mut secret = snapshot("TOKEN=", Pos::new(0, 6));
+        secret.path = Some(PathBuf::from("/proj/.env"));
+        assert_eq!(
+            assist.request(&secret),
+            RequestOutcome::Skipped(SkipReason::Excluded)
+        );
+        assert_eq!(
+            assist.request(&snapshot("let value", Pos::new(0, 6))),
+            RequestOutcome::Skipped(SkipReason::NotHere)
+        );
+        assert!(backend.seen().is_empty());
+
+        let mut disabled = Assist::new(AssistConfig {
+            enabled: false,
+            ..config()
+        })
+        .unwrap();
+        assert_eq!(
+            disabled.request(&snapshot("x", Pos::new(0, 1))),
+            RequestOutcome::Skipped(SkipReason::Disabled)
+        );
+
+        let mut not_started = Assist::new(config()).unwrap();
+        assert_eq!(
+            not_started.request(&snapshot("x", Pos::new(0, 1))),
+            RequestOutcome::Skipped(SkipReason::NotReady)
+        );
+    }
+
+    #[test]
+    fn warm_up_generates_nothing_and_shows_nothing() {
+        let (mut assist, backend) = started(vec![Reply::Text("ignored")]);
+        assert_eq!(
+            assist.warm(&snapshot("let x = ", Pos::new(0, 8))),
+            RequestOutcome::Sent
+        );
+        assert_eq!(settle(&mut assist), None);
+        assert_eq!(backend.seen()[0].n_predict, 0);
+    }
+
+    #[test]
+    fn observed_code_is_sent_as_extra_context_but_secrets_are_not() {
+        let (mut assist, backend) = started(vec![Reply::Text("1")]);
+        let other = TextBuffer::from("fn helper() -> u32 {\n    7\n}\n");
+        assert!(assist.observe(Path::new("src/helper.rs"), &other, 0));
+        assert!(!assist.observe(Path::new("certs/server.key"), &other, 0));
+        assist.request(&snapshot("let x = ", Pos::new(0, 8)));
+        settle(&mut assist);
+        let extras = &backend.seen()[0].extras;
+        assert_eq!(extras.len(), 1);
+        assert_eq!(extras[0].filename, "src/helper.rs");
+    }
+
+    #[test]
+    fn failures_show_in_status_until_a_success() {
+        let (mut assist, _) = started(vec![Reply::Fail("boom"), Reply::Text("ok")]);
+        assist.request(&snapshot("let a = ", Pos::new(0, 8)));
+        settle(&mut assist);
+        assert!(
+            matches!(assist.status(), AssistStatus::Failed(message) if message.contains("boom"))
+        );
+        assist.request(&snapshot("let b = ", Pos::new(0, 8)));
+        settle(&mut assist);
+        assert_eq!(assist.status(), AssistStatus::Ready);
+    }
+
+    #[test]
+    fn validates_config() {
+        let unknown = Assist::new(AssistConfig {
+            model: "gpt-9".into(),
+            ..AssistConfig::default()
+        })
+        .unwrap_err();
+        assert!(
+            unknown.to_string().contains("qwen2.5-coder-1.5b"),
+            "{unknown}"
+        );
+
+        let repo = Assist::new(AssistConfig {
+            model: "someone/Some-Coder-GGUF:Q4_K_M".into(),
+            ..AssistConfig::default()
+        })
+        .unwrap();
+        assert_eq!(
+            repo.server_launch().model,
+            ModelSource::HuggingFace("someone/Some-Coder-GGUF:Q4_K_M".into())
+        );
+
+        assert!(
+            Assist::new(AssistConfig {
+                managed: false,
+                endpoint: "https://api.example.com".into(),
+                ..AssistConfig::default()
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn heavy_model_launch_uses_its_repo_and_a_fixed_window() {
+        let assist = Assist::new(AssistConfig {
+            model: "qwen3-coder-30b-a3b".into(),
+            ..AssistConfig::default()
+        })
+        .unwrap();
+        let launch = assist.server_launch();
+        assert_eq!(
+            launch.model,
+            ModelSource::HuggingFace("unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF:Q4_K_M".into())
+        );
+        assert_eq!(launch.ctx_size, 16_384);
+    }
+
+    #[test]
+    fn restart_clears_a_failure() {
+        let mut assist = Assist::new(AssistConfig {
+            enabled: true,
+            server_path: PathBuf::from("/definitely/not/llama-server"),
+            ..AssistConfig::default()
+        })
+        .unwrap();
+        let error = assist.start().unwrap_err();
+        assert!(matches!(error, AssistError::ServerNotFound { .. }));
+        assert_eq!(assist.status(), AssistStatus::Off);
+        assert!(assist.restart().is_err());
+        assert_eq!(assist.status(), AssistStatus::Off);
+    }
+
+    #[test]
+    fn idle_shutdown_needs_a_managed_server() {
+        let (mut assist, _) = started(vec![]);
+        assist.config.idle_shutdown_secs = 1;
+        assist.maintain(Instant::now() + Duration::from_secs(5));
+        assert_eq!(assist.status(), AssistStatus::Ready, "no server to stop");
+    }
+}
