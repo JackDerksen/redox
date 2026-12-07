@@ -31,7 +31,7 @@ use std::collections::HashMap;
 pub fn word_counts(text: &str) -> HashMap<String, usize> {
     let mut counts = HashMap::new();
     for word in text.split_whitespace() {
-
+        *counts
     }
     counts
 }
@@ -129,10 +129,10 @@ fn suggests_code_and_reports_latency() {
         return;
     };
 
-    // Cold: the server has never seen this file.
+    // Cold: the server has never seen this file. The cursor ends `*counts`.
     let line = 6;
-    let indent = 8;
-    let cold = snapshot(SOURCE, Pos::new(line, indent), 1);
+    let end = SOURCE.lines().nth(line).unwrap().len();
+    let cold = snapshot(SOURCE, Pos::new(line, end), 1);
     let (suggestion, elapsed) = answer(&mut assist, &cold);
     report("cold", &suggestion, elapsed, assist.last_timings());
 
@@ -144,9 +144,9 @@ fn suggests_code_and_reports_latency() {
         .take(line)
         .map(|l| l.len() + 1)
         .sum::<usize>()
-        + indent;
-    typed.insert_str(offset, "*cou");
-    let warm = snapshot(&typed, Pos::new(line, indent + 4), 2);
+        + end;
+    typed.insert_str(offset, ".en");
+    let warm = snapshot(&typed, Pos::new(line, end + 3), 2);
     let (suggestion, elapsed) = answer(&mut assist, &warm);
     report("warm", &suggestion, elapsed, assist.last_timings());
     let timings = assist.last_timings().expect("llama-server reports timings");

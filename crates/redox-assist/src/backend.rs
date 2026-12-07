@@ -137,9 +137,64 @@ impl CompletionBackend for HttpBackend {
             });
         }
         match self.api {
-            Api::Infill | Api::Completion => parse_llama_response(&response.body),
+            Api::Infill | Api::Completion => {
+                let completion = parse_llama_response(&response.body)?;
+                Ok(unheal(completion, partial_word(&request.context.prompt)))
+            }
             Api::OpenAi => parse_openai_response(&response.body),
         }
+    }
+}
+
+/// The word the cursor is partway through, if any.
+///
+/// Small models guess badly from a prompt that stops mid-word: after
+/// `counts.en` the 1.5B model suggests `ter(`, as if the next token can only
+/// extend `en`. So llama-server requests leave the word out of the prompt,
+/// letting the model start on a token boundary, and a grammar makes the answer
+/// begin with the word anyway. [`unheal`] then removes it again. Only
+/// llama-server understands the grammar, so OpenAI-style requests send the
+/// whole line.
+fn partial_word(prompt: &str) -> &str {
+    let start = prompt
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| c.is_alphanumeric() || *c == '_')
+        .last()
+        .map_or(prompt.len(), |(index, _)| index);
+    &prompt[start..]
+}
+
+/// The cursor line before the cursor, without the partial word.
+fn healed_prompt(context: &CursorContext) -> &str {
+    let word = partial_word(&context.prompt);
+    &context.prompt[..context.prompt.len() - word.len()]
+}
+
+/// A GBNF grammar for answers that start with `word`. A word is letters,
+/// digits and underscores, so it needs no escaping.
+fn starts_with_grammar(word: &str) -> String {
+    format!("root ::= \"{word}\" ([^\\n] | \"\\n\")*")
+}
+
+/// Drops the partial word from the front of an answer to a healed prompt.
+fn unheal(mut completion: Completion, word: &str) -> Completion {
+    if !word.is_empty() {
+        completion.text = completion
+            .text
+            .strip_prefix(word)
+            .unwrap_or_default()
+            .to_string();
+    }
+    completion
+}
+
+/// Adds the grammar for a healed prompt, if the cursor is partway through a
+/// word.
+fn heal(body: &mut Value, context: &CursorContext) {
+    let word = partial_word(&context.prompt);
+    if !word.is_empty() {
+        body["grammar"] = json!(starts_with_grammar(word));
     }
 }
 
@@ -175,26 +230,32 @@ pub(crate) fn infill_body(request: &CompletionRequest) -> Value {
         "input_prefix": context.input_prefix,
         "input_suffix": context.input_suffix,
         "input_extra": request.extras,
-        "prompt": context.prompt,
+        "prompt": healed_prompt(context),
         "n_predict": request.n_predict,
         "n_indent": n_indent(context),
         "stop": stops(context, &[]),
         "t_max_predict_ms": request.max_predict_ms,
     });
     llama_sampling(&mut body);
+    heal(&mut body, context);
     body
 }
 
 pub(crate) fn completion_body(template: FimTemplate, request: &CompletionRequest) -> Value {
     let context = &request.context;
+    let healed = CursorContext {
+        prompt: healed_prompt(context).to_string(),
+        ..context.clone()
+    };
     let mut body = json!({
-        "prompt": template.render(&request.path, context, &request.extras),
+        "prompt": template.render(&request.path, &healed, &request.extras),
         "n_predict": request.n_predict,
         "n_indent": n_indent(context),
         "stop": stops(context, template.stop_sequences()),
         "t_max_predict_ms": request.max_predict_ms,
     });
     llama_sampling(&mut body);
+    heal(&mut body, context);
     body
 }
 
@@ -407,5 +468,82 @@ mod tests {
 
         let requests = server.requests();
         assert!(requests[0].starts_with("POST /infill "));
+    }
+
+    fn mid_word(prompt: &str) -> CompletionRequest {
+        let mut request = request(LineMode::Single);
+        request.context.prompt = prompt.to_string();
+        request
+    }
+
+    #[test]
+    fn partial_words_are_letters_digits_and_underscores_before_the_cursor() {
+        for (prompt, word) in [
+            ("    let x = ", ""),
+            ("        *counts.en", "en"),
+            ("fo", "fo"),
+            ("    my_var2", "my_var2"),
+            ("let café", "café"),
+            ("call(", ""),
+            ("", ""),
+        ] {
+            assert_eq!(partial_word(prompt), word, "{prompt:?}");
+        }
+    }
+
+    #[test]
+    fn llama_requests_leave_the_partial_word_to_a_grammar() {
+        let request = mid_word("        *counts.en");
+        let body = infill_body(&request);
+        assert_eq!(body["prompt"], "        *counts.");
+        assert_eq!(body["grammar"], r#"root ::= "en" ([^\n] | "\n")*"#);
+
+        let body = completion_body(FimTemplate::Qwen, &request);
+        let prompt = body["prompt"].as_str().unwrap();
+        assert!(
+            prompt.ends_with("<|fim_middle|>        *counts."),
+            "{prompt}"
+        );
+        assert_eq!(body["grammar"], infill_body(&request)["grammar"]);
+
+        let at_a_boundary = infill_body(&mid_word("    let x = "));
+        assert_eq!(at_a_boundary["prompt"], "    let x = ");
+        assert!(at_a_boundary.get("grammar").is_none());
+    }
+
+    #[test]
+    fn openai_requests_send_the_whole_line_without_a_grammar() {
+        let body = openai_body(FimTemplate::Qwen, "qwen", &mid_word("    counts.en"));
+        let prompt = body["prompt"].as_str().unwrap();
+        assert!(prompt.ends_with("<|fim_middle|>    counts.en"), "{prompt}");
+        assert!(body.get("grammar").is_none());
+    }
+
+    #[test]
+    fn answers_lose_the_partial_word_or_are_dropped() {
+        let answer = |text: &str| Completion {
+            text: text.to_string(),
+            timings: None,
+        };
+        assert_eq!(unheal(answer("entry(word)"), "en").text, "try(word)");
+        assert_eq!(unheal(answer("en"), "en").text, "");
+        assert_eq!(unheal(answer("word"), "co").text, "", "ignored the grammar");
+        assert_eq!(unheal(answer("42;"), "").text, "42;");
+    }
+
+    #[test]
+    fn http_backend_strips_the_partial_word_from_llama_answers() {
+        let server = serve(vec![http_response(200, r#"{"content":"entry(word)"}"#)]);
+        let mut backend = HttpBackend::new(
+            server.endpoint.clone(),
+            Api::Infill,
+            FimTemplate::Qwen,
+            "unused",
+            Duration::from_secs(5),
+        );
+        let completion = backend
+            .complete(&mid_word("counts.en"), &CancelToken::new())
+            .unwrap();
+        assert_eq!(completion.text, "try(word)");
     }
 }
