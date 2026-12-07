@@ -468,8 +468,8 @@ memory needs, and options.
 | Typing the suggested text | Keep the rest of the suggestion on screen. |
 
 Suggestions stay hidden while the completion popup is open; `ctrl+e` closes it.
-The status bar shows `✦` when suggestions are ready, `✧` while the model loads,
-and `✕` if the server failed. Repeating an edit with `.` or a macro inserts the
+The status bar shows an icon while suggestions are on. It is dim while the model
+loads and takes the error colour if the server failed. Repeating an edit with `.` or a macro inserts the
 text you accepted without asking the model again.
 
 ## Editing and motion

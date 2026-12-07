@@ -8,7 +8,7 @@ use crate::app::state::AssistIndicator;
 use crate::app::{EditorMode, EditorState};
 use crate::ui::helpers::{PartialWindow, clip_path_with_filename};
 use crate::ui::icons::{
-    DIAGNOSTIC_FALLBACKS, DIAGNOSTIC_ICONS, GIT_BRANCH, ZEN, ZOOM, filetype_icon,
+    ASSIST, DIAGNOSTIC_FALLBACKS, DIAGNOSTIC_ICONS, GIT_BRANCH, ZEN, ZOOM, filetype_icon,
 };
 use crate::ui::style::{StatusModuleColors, dim_foreground_color};
 use crate::ui::{STATUS_BAR_HEIGHT_CELLS, UiStyle};
@@ -506,16 +506,31 @@ pub fn build_editor_status_bar(state: &EditorState, style: &UiStyle) -> EditorSt
             None
         };
     let lsp_icon_width = u16::from(lsp_icon.is_some());
-    // Plain Unicode, so it shows without a Nerd Font.
+    // One icon whose colour tells the state: dim while the model loads, the
+    // error colour if the server failed. Without icons, the glyph changes too.
     let assist_glyph = (!minimal)
         .then(|| state.assist_indicator())
         .flatten()
-        .map(|indicator| match indicator {
-            AssistIndicator::Waiting => " ✧",
-            AssistIndicator::Ready => " ✦",
-            AssistIndicator::Failed => " ✕",
+        .map(|indicator| {
+            let icon = style.status_line.language_icon;
+            let (fallback, fg) = match indicator {
+                AssistIndicator::Waiting => (
+                    "✧",
+                    dim_foreground_color(icon.fg, style.status_line.bar.bg, 0.5),
+                ),
+                AssistIndicator::Ready => ("✦", icon.fg),
+                AssistIndicator::Failed => ("✕", style.toast.error.fg),
+            };
+            let glyph = if style.icons_enabled {
+                ASSIST
+            } else {
+                fallback
+            };
+            (format!(" {glyph}"), icon.with_colors(fg, icon.bg))
         });
-    let assist_glyph_width = assist_glyph.map_or(0, |glyph| glyph.chars().count() as u16);
+    let assist_glyph_width = assist_glyph
+        .as_ref()
+        .map_or(0, |(glyph, _)| glyph.chars().count() as u16);
     let mode_module = StatusModule::new(
         mode_label,
         StatusModuleColors::solid(mode_colors),
@@ -629,10 +644,10 @@ pub fn build_editor_status_bar(state: &EditorState, style: &UiStyle) -> EditorSt
     } else {
         status_bar
     };
-    let status_bar = if let Some(glyph) = assist_glyph {
+    let status_bar = if let Some((glyph, colors)) = assist_glyph {
         status_bar.add_segment(
             Segment::new(glyph)
-                .with_color(style.status_line.language_icon)
+                .with_color(colors)
                 .with_min_width(assist_glyph_width),
         )
     } else {

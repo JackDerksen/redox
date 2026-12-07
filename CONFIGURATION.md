@@ -366,9 +366,11 @@ model = "qwen2.5-coder-1.5b"
 ```
 
 The first start downloads the model into the Hugging Face cache
-(`~/.cache/huggingface/hub` by default), and later starts load it from there. Until the model is ready the status bar shows `✧`; once
-suggestions are ready it shows `✦`, and `✕` means the server failed. `:assist
-status` shows the reason for a failure and where the server's log is.
+(`~/.cache/huggingface/hub` by default), and later starts load it from there.
+While suggestions are on, the status bar shows an icon: dim until the model is
+ready, and in the error colour if the server failed. With `icons_enabled =
+false` it shows `✧`, `✦` and `✕` instead. `:assist status` shows the reason for
+a failure and where the server's log is.
 
 | `model` | Download | Notes |
 | --- | --- | --- |
