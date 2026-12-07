@@ -365,8 +365,8 @@ enabled = true
 model = "qwen2.5-coder-1.5b"
 ```
 
-The first start downloads the model into llama.cpp's cache, and later starts
-load it from there. Until the model is ready the status bar shows `✧`; once
+The first start downloads the model into the Hugging Face cache
+(`~/.cache/huggingface/hub` by default), and later starts load it from there. Until the model is ready the status bar shows `✧`; once
 suggestions are ready it shows `✦`, and `✕` means the server failed. `:assist
 status` shows the reason for a failure and where the server's log is.
 
@@ -436,6 +436,10 @@ only `http://` endpoints. `api = "infill"` uses llama-server's `/infill`, which
 formats the prompt with the model's own tokens. `"completion"` sends a prompt
 Redox formats to `/completion`, and `"openai"` sends it to an OpenAI-compatible
 `/v1/completions`, with `model` as the model name.
+
+Redox starts its server with a random API key, so web pages open in your browser
+cannot reach it through localhost. It sends no key to a server you run
+yourself, so start that one without `--api-key`.
 
 `:assist on`, `:assist off` and `:assist toggle` change suggestions for the
 current session only. `:config reload` restarts the server only when `[assist]`

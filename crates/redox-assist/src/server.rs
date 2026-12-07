@@ -4,6 +4,11 @@
 //! A monitor thread watches `/health` until the model is ready, then watches
 //! for the process exiting. The server is killed when [`ManagedServer`] drops.
 //!
+//! The server listens on localhost and, by default, accepts requests from any
+//! web page's origin. Each launch therefore gets a random API key that only
+//! Redox knows, so a page in the browser can't read prompts (your code) from
+//! `/slots` or use the model. `/health` needs no key.
+//!
 //! Known gap: if Redox is killed outright (SIGKILL, a crash that skips drop),
 //! the server keeps running until it is stopped by hand.
 
@@ -15,7 +20,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::error::AssistError;
 use crate::http::{self, Endpoint};
@@ -23,7 +28,8 @@ use crate::http::{self, Endpoint};
 /// Where the model's weights come from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModelSource {
-    /// `repo:quant` on Hugging Face, downloaded and cached by llama-server.
+    /// `repo:quant` on Hugging Face, downloaded by llama-server into the
+    /// Hugging Face cache.
     HuggingFace(String),
     /// A local `.gguf` file.
     File(PathBuf),
@@ -131,8 +137,11 @@ impl ManagedServer {
             }
             None => (Stdio::null(), Stdio::null()),
         };
+        let api_key = random_api_key();
         let child = Command::new(&launch.executable)
             .args(launch.args(port))
+            // Last, so it wins over a key in `extra_args`.
+            .args(["--api-key", api_key.as_str()])
             .stdin(Stdio::null())
             .stdout(stdout)
             .stderr(stderr)
@@ -146,7 +155,7 @@ impl ManagedServer {
                 }
             })?;
 
-        let endpoint = Endpoint::local(port);
+        let endpoint = Endpoint::local(port).with_api_key(api_key);
         let child = Arc::new(Mutex::new(child));
         let state = Arc::new(Mutex::new(ServerState::Starting));
         let stop = Arc::new(AtomicBool::new(false));
@@ -288,6 +297,27 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// 128 unpredictable bits as hex. std's `RandomState` is seeded from the
+/// operating system's randomness, which is plenty for a key that only has to
+/// keep web pages out of a localhost server.
+fn random_api_key() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    (0..2u8)
+        .map(|round| {
+            let mut hasher = RandomState::new().build_hasher();
+            hasher.write_u128(nanos);
+            hasher.write_u32(std::process::id());
+            hasher.write_u8(round);
+            format!("{:016x}", hasher.finish())
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -317,6 +347,55 @@ mod tests {
             joined,
             "--host 127.0.0.1 --port 8012 -hf ggml-org/Qwen2.5-Coder-1.5B-Q8_0-GGUF:Q8_0 \
              -c 16384 -np 1 -b 1024 -ub 1024 --cache-reuse 256 --no-webui --threads 4"
+        );
+    }
+
+    #[test]
+    fn api_keys_are_long_and_never_repeat() {
+        let first = random_api_key();
+        assert_eq!(first.len(), 32);
+        assert!(first.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(first, random_api_key());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_server_gets_a_key_and_requests_carry_it() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("redox-assist-keyed-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("fake-llama-server");
+        let args_file = dir.join("args");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho \"$@\" > '{}'\nexec sleep 30\n",
+                args_file.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut launch = launch("unused", ModelSource::File("m.gguf".into()));
+        launch.executable = script;
+        launch.port = None;
+        launch.extra_args = vec!["--api-key".into(), "theirs".into()];
+        let mut server = ManagedServer::spawn(&launch).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !args_file.exists() || fs::read_to_string(&args_file).unwrap().is_empty() {
+            assert!(Instant::now() < deadline, "the script never ran");
+            thread::sleep(Duration::from_millis(10));
+        }
+        let args = fs::read_to_string(&args_file).unwrap();
+        server.shutdown();
+        fs::remove_dir_all(&dir).unwrap();
+
+        let key = args.trim().rsplit_once("--api-key ").unwrap().1;
+        assert_eq!(key.len(), 32, "Redox's key comes last: {args}");
+        assert_eq!(
+            server.endpoint(),
+            &Endpoint::local(server.endpoint().port()).with_api_key(key)
         );
     }
 

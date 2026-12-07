@@ -16,12 +16,24 @@ use crate::error::AssistError;
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
 
-/// Where a completion server listens.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Where a completion server listens, and the key it wants, if any.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Endpoint {
     host: String,
     port: u16,
     base_path: String,
+    api_key: Option<String>,
+}
+
+impl fmt::Debug for Endpoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Endpoint")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("base_path", &self.base_path)
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
 
 impl Endpoint {
@@ -77,6 +89,7 @@ impl Endpoint {
             host: host.to_string(),
             port,
             base_path: path.trim_end_matches('/').to_string(),
+            api_key: None,
         })
     }
 
@@ -86,7 +99,14 @@ impl Endpoint {
             host: "127.0.0.1".to_string(),
             port,
             base_path: String::new(),
+            api_key: None,
         }
+    }
+
+    /// Sends `key` as a bearer token with every request.
+    pub fn with_api_key(mut self, key: impl Into<String>) -> Self {
+        self.api_key = Some(key.into());
+        self
     }
 
     pub fn host(&self) -> &str {
@@ -214,6 +234,9 @@ fn exchange(
         endpoint.target(path),
         endpoint.authority()
     );
+    if let Some(key) = &endpoint.api_key {
+        head.push_str(&format!("Authorization: Bearer {key}\r\n"));
+    }
     if let Some(body) = body {
         head.push_str("Content-Type: application/json\r\n");
         head.push_str(&format!("Content-Length: {}\r\n", body.len()));
@@ -445,6 +468,24 @@ mod tests {
         );
         assert!(request.contains("Content-Length: 7\r\n"), "{request}");
         assert!(request.ends_with(r#"{"a":1}"#), "{request}");
+    }
+
+    #[test]
+    fn sends_the_api_key_and_keeps_it_out_of_debug_output() {
+        let server = serve(vec![http_response(200, "{}")]);
+        let endpoint = server.endpoint.clone().with_api_key("s3cret");
+        assert!(!format!("{endpoint:?}").contains("s3cret"));
+        assert!(!endpoint.to_string().contains("s3cret"));
+        get(&endpoint, "/slots", Duration::from_secs(5), None).unwrap();
+        let request = server.requests().remove(0);
+        assert!(
+            request.contains("Authorization: Bearer s3cret\r\n"),
+            "{request}"
+        );
+
+        let plain = serve(vec![http_response(200, "{}")]);
+        get(&plain.endpoint, "/health", Duration::from_secs(5), None).unwrap();
+        assert!(!plain.requests()[0].contains("Authorization"));
     }
 
     #[test]
