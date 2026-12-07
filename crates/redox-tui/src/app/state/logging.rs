@@ -373,7 +373,11 @@ impl EditorState {
             | InputAction::FinderChar(_)
             | InputAction::FinderBackspace => return,
             InputAction::CompletionAccept if !self.has_visible_completion_popup() => return,
-            InputAction::SnippetNext if !self.has_active_snippet() => return,
+            InputAction::SnippetNext
+                if !self.has_active_snippet() && !self.has_assist_suggestion() =>
+            {
+                return;
+            }
             InputAction::None
                 if !matches!(
                     self.mode,

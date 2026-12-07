@@ -924,6 +924,7 @@ dependencies = [
  "ignore",
  "minui",
  "portable-pty",
+ "redox-assist",
  "redox-core",
  "redox-lsp",
  "regex",

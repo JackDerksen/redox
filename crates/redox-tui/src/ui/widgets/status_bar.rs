@@ -4,6 +4,7 @@ use minui::widgets::{Widget, WindowView};
 use minui::{Color, Result, Window};
 use redox_core::BufferLoadPhase;
 
+use crate::app::state::AssistIndicator;
 use crate::app::{EditorMode, EditorState};
 use crate::ui::helpers::{PartialWindow, clip_path_with_filename};
 use crate::ui::icons::{
@@ -505,6 +506,16 @@ pub fn build_editor_status_bar(state: &EditorState, style: &UiStyle) -> EditorSt
             None
         };
     let lsp_icon_width = u16::from(lsp_icon.is_some());
+    // Plain Unicode, so it shows without a Nerd Font.
+    let assist_glyph = (!minimal)
+        .then(|| state.assist_indicator())
+        .flatten()
+        .map(|indicator| match indicator {
+            AssistIndicator::Waiting => " ✧",
+            AssistIndicator::Ready => " ✦",
+            AssistIndicator::Failed => " ✕",
+        });
+    let assist_glyph_width = assist_glyph.map_or(0, |glyph| glyph.chars().count() as u16);
     let mode_module = StatusModule::new(
         mode_label,
         StatusModuleColors::solid(mode_colors),
@@ -522,7 +533,8 @@ pub fn build_editor_status_bar(state: &EditorState, style: &UiStyle) -> EditorSt
     let left_text_width = mode_width
         .saturating_add(u16::from(zen_icon.is_some()))
         .saturating_add(metadata_module_width)
-        .saturating_add(lsp_icon_width);
+        .saturating_add(lsp_icon_width)
+        .saturating_add(assist_glyph_width);
 
     let center_text = if let Some(message) = state.terminal.status_message() {
         format!(" {message} ")
@@ -613,6 +625,15 @@ pub fn build_editor_status_bar(state: &EditorState, style: &UiStyle) -> EditorSt
             Segment::new(icon)
                 .with_color(style.status_line.language_icon)
                 .with_min_width(lsp_icon_width),
+        )
+    } else {
+        status_bar
+    };
+    let status_bar = if let Some(glyph) = assist_glyph {
+        status_bar.add_segment(
+            Segment::new(glyph)
+                .with_color(style.status_line.language_icon)
+                .with_min_width(assist_glyph_width),
         )
     } else {
         status_bar

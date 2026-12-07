@@ -3,6 +3,7 @@ use std::ops::ControlFlow;
 
 use redox_core::{Pos, Selection, TextBuffer, motion::Motion};
 
+use super::assist::AcceptPart;
 use super::{EditorMode, EditorState, SplitAxis, SplitDirection};
 use crate::input::{InputAction, InsertKind};
 use crate::ui::syntax::{auto_closing_tag, smart_newline_insert};
@@ -148,7 +149,9 @@ impl EditorState {
             InputAction::JoinLineBelow => self.join_line_below(viewport_width_cells, text_vh),
             InputAction::InsertChar(c) => {
                 self.require_fully_loaded()?;
+                let assist_mark = self.assist_mark();
                 self.insert_char_at_cursor(c, viewport_width_cells, text_vh);
+                self.assist_after_typed(c, assist_mark);
             }
             InputAction::Backspace => {
                 self.require_fully_loaded()?;
@@ -399,13 +402,25 @@ impl EditorState {
                 }
             }
             InputAction::SnippetNext => {
-                if !self.snippet_jump_next(viewport_width_cells, text_vh) {
+                if !self.snippet_jump_next(viewport_width_cells, text_vh)
+                    && !self.accept_assist_suggestion(
+                        AcceptPart::All,
+                        viewport_width_cells,
+                        text_vh,
+                    )
+                {
                     self.apply_input(
                         InputAction::InsertChar('\t'),
                         viewport_width_cells,
                         viewport_height_rows,
                     );
                 }
+            }
+            InputAction::AssistAcceptWord => {
+                self.accept_assist_suggestion(AcceptPart::Word, viewport_width_cells, text_vh);
+            }
+            InputAction::AssistAcceptLine => {
+                self.accept_assist_suggestion(AcceptPart::Line, viewport_width_cells, text_vh);
             }
 
             // LSP.
@@ -869,7 +884,7 @@ impl EditorState {
         self.refresh_substitute_preview();
     }
 
-    fn insert_text_at_cursor(
+    pub(super) fn insert_text_at_cursor(
         &mut self,
         text: &str,
         viewport_width_cells: usize,
@@ -1315,7 +1330,9 @@ fn action_modes(action: &InputAction) -> Option<&'static [EditorMode]> {
         | A::CompletionMovePrev
         | A::CompletionAccept
         | A::CompletionCancel
-        | A::SnippetNext => INSERT,
+        | A::SnippetNext
+        | A::AssistAcceptWord
+        | A::AssistAcceptLine => INSERT,
         A::Paste(_) | A::TriggerSymbolInfo => NORMAL_OR_INSERT,
         A::ToggleCase { .. } | A::ReplaceChar(_) | A::ScrollHalfPage { .. } => NORMAL_OR_VISUAL,
         A::RepeatSearch { .. } => &[

@@ -40,6 +40,13 @@ rain_fps = 60 # 0 disables :rain; otherwise 1..60 frames per second
 enabled = false
 max_events = 5000 # Events per session; older closed sessions are pruned to this total budget
 
+# Inline code suggestions from a local model. Needs llama.cpp's llama-server on PATH
+# (brew install llama.cpp); the first start downloads the model. Tab accepts.
+[assist]
+enabled = false
+model = "qwen2.5-coder-1.5b" # Or "qwen3-coder-30b-a3b": better, but needs a 32 GB machine
+idle_shutdown_secs = 0 # Free the model's memory after this long idle; 0 keeps it loaded
+
 # Zen mode toggles with <leader>z or :zen. Popup percentages use the zen width.
 [zen]
 enabled = false
@@ -130,6 +137,7 @@ repeat_last_change = "."
 
 [keybindings.insert]
 completion = "<ctrl-shift-k>"
+suggestion_accept_word = "<alt-right>"
 
 [keybindings.visual]
 yank_system = "<leader>y"

@@ -74,6 +74,7 @@ impl EditorState {
         self.maintain_logging(now);
         self.poll_analysis_results();
         self.poll_lsp();
+        self.update_assist(now);
         self.poll_finder_results();
         self.poll_todo_scan();
         self.poll_external_file_changes(now);
@@ -207,6 +208,7 @@ impl EditorState {
             self.substitute_preview_pending()
                 .then_some(now + ANIMATION_FRAME_INTERVAL),
             self.lsp_poll_deadline(now),
+            self.assist_wake_deadline(now),
             self.status_msg_expires_at,
             self.status_message_fade_start()
                 .filter(|start| *start > now),

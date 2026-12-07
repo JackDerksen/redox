@@ -12,6 +12,7 @@ categories = ["command-line-utilities", "text-editors"]
 [dependencies]
 redox-core = { version = "0.10.0", path = "../redox-core" }
 redox-lsp = { version = "0.3.2", path = "../redox-lsp" }
+redox-assist = { version = "0.1.0", path = "../redox-assist" }
 minui = { version = "0.8.2", features = ["clipboard"] }
 anyhow = { workspace = true }
 serde = { version = "1.0.229", features = ["derive"] }

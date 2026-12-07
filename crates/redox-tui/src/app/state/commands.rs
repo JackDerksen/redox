@@ -273,6 +273,36 @@ const COMMANDS: &[CommandDefinition] = &[
         run: |state, _| state.command_lsp_status(),
     },
     CommandDefinition {
+        names: &["assist"],
+        editor_context: |_, _| false,
+        run: |state, argument| state.command_assist(argument),
+    },
+    CommandDefinition {
+        names: &["assist on"],
+        editor_context: |_, _| false,
+        run: |state, _| state.command_assist("on"),
+    },
+    CommandDefinition {
+        names: &["assist off"],
+        editor_context: |_, _| false,
+        run: |state, _| state.command_assist("off"),
+    },
+    CommandDefinition {
+        names: &["assist toggle"],
+        editor_context: |_, _| false,
+        run: |state, _| state.command_assist("toggle"),
+    },
+    CommandDefinition {
+        names: &["assist restart"],
+        editor_context: |_, _| false,
+        run: |state, _| state.command_assist("restart"),
+    },
+    CommandDefinition {
+        names: &["assist status"],
+        editor_context: |_, _| false,
+        run: |state, _| state.command_assist("status"),
+    },
+    CommandDefinition {
         names: &["macros"],
         editor_context: |_, _| false,
         run: |state, _| state.command_list_macros(),

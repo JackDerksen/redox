@@ -221,15 +221,25 @@ impl EditorState {
             InputAction::CompletionAccept if was_insert && !self.has_visible_completion_popup() => {
                 InputAction::Enter
             }
-            InputAction::SnippetNext if was_insert && !self.has_active_snippet() => {
+            InputAction::SnippetNext
+                if was_insert && !self.has_active_snippet() && !self.has_assist_suggestion() =>
+            {
                 InputAction::InsertChar('\t')
+            }
+            InputAction::AssistAcceptWord | InputAction::AssistAcceptLine
+                if was_insert && !self.has_assist_suggestion() =>
+            {
+                InputAction::None
             }
             _ => action.clone(),
         };
         let resolved_snapshot = (was_insert
             && (matches!(
                 recorded_action,
-                InputAction::CompletionAccept | InputAction::SnippetNext
+                InputAction::CompletionAccept
+                    | InputAction::SnippetNext
+                    | InputAction::AssistAcceptWord
+                    | InputAction::AssistAcceptLine
             ) || self.has_active_snippet()
                 && matches!(
                     recorded_action,

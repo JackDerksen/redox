@@ -24,6 +24,8 @@ use crate::ui::{
     RainAnimation, RenderLineCache, STATUS_BAR_HEIGHT_ROWS, SyntaxHighlighter, language_for_path,
 };
 mod about;
+mod assist;
+pub(crate) use assist::AssistIndicator;
 pub(crate) mod dashboard;
 pub use about::AboutPopup;
 use about::AboutState;
@@ -49,10 +51,10 @@ use finder::{FinderIndexWorker, FinderState, PinSelectorState, PinnedFilesState}
 pub use finder::{FinderPopup, FinderPreview, PinSelectorPopup};
 pub use git::{GitDiffSnapshot, GitFileStatusKind, GitGutterKind};
 pub use lsp::{
-    CodeActionPopup, CodeActionPopupEntry, CompletionEntry, CompletionPopup, DiagnosticLine,
-    DiagnosticSeverity, DiagnosticsCodeActionsPane, DiagnosticsPopup, DiagnosticsPopupEntry,
-    DiagnosticsPopupFocus, LspEntryStatusKind, LspMarketplacePopup, SymbolInfoBlock,
-    SymbolInfoDisplayKind, SymbolInfoDisplayLine, SymbolInfoKind, SymbolInfoPopup,
+    CodeActionPopup, CodeActionPopupEntry, CompletionEntry, CompletionPopup, CompletionPreview,
+    DiagnosticLine, DiagnosticSeverity, DiagnosticsCodeActionsPane, DiagnosticsPopup,
+    DiagnosticsPopupEntry, DiagnosticsPopupFocus, LspEntryStatusKind, LspMarketplacePopup,
+    SymbolInfoBlock, SymbolInfoDisplayKind, SymbolInfoDisplayLine, SymbolInfoKind, SymbolInfoPopup,
 };
 pub use todos::{TodoItem, TodoPopup, TodoPopupRow, TodoPreview};
 mod perf;
@@ -422,6 +424,7 @@ pub struct EditorState {
     pin_selector: Option<PinSelectorState>,
     pinned_files: PinnedFilesState,
     lsp: lsp::LspState,
+    assist: assist::AssistState,
     pub mode: EditorMode,
     pub input: InputState,
     replay: replay::ReplayState,
@@ -527,6 +530,7 @@ impl EditorState {
             pin_selector: None,
             pinned_files: PinnedFilesState::load(),
             lsp: lsp::LspState::default(),
+            assist: assist::AssistState::default(),
             mode: EditorMode::Normal,
             input: InputState::new(),
             replay: replay::ReplayState::default(),

@@ -13,9 +13,9 @@ use std::time::Instant;
 use minui::prelude::{render::Window, widgets::Widget};
 use minui::widgets::WindowView;
 
-use crate::app::state::DockedPanel;
 use crate::app::state::mouse::{ChromeMouse, ChromeRect};
 use crate::app::state::sidebar::PanelOverlay;
+use crate::app::state::{CompletionPreview, DockedPanel};
 use crate::app::{EditorState, FramePerfSample};
 use crate::config::SidebarPosition;
 use crate::ui::helpers::{PartialWindow, proportional_size};
@@ -548,7 +548,16 @@ pub(crate) fn draw_editor_overlays(
         state.mouse.popups.push(mouse);
     } else if let Some(popup) = state.completion_popup() {
         if let Some(context) = &cursor.context {
-            draw_completion_preview_at(state, style, background_style, window, context)?;
+            if let Some(preview) = state.completion_preview() {
+                draw_completion_preview_at(
+                    state,
+                    style,
+                    background_style,
+                    window,
+                    context,
+                    &preview,
+                )?;
+            }
             let mouse =
                 draw_completion_popup(&popup, style, window, context.x, context.y, context.height)?;
             state.mouse.popups.extend(mouse);
@@ -557,6 +566,9 @@ pub(crate) fn draw_editor_overlays(
     } else if cursor.suppressed {
         hide_editor_cursor = true;
     } else if let Some(context) = &cursor.context {
+        if let Some(preview) = state.assist_preview() {
+            draw_completion_preview_at(state, style, background_style, window, context, &preview)?;
+        }
         state.clamp_symbol_info_scroll(vw);
         if let Some(popup) = state.symbol_info_popup(vw) {
             let mouse = draw_symbol_info_popup(&popup, style, window, context.x, context.y)?;
@@ -651,10 +663,8 @@ pub(crate) fn draw_completion_preview_at(
     background_style: &UiStyle,
     window: &mut dyn Window,
     context: &CursorContext,
+    preview: &CompletionPreview,
 ) -> minui::Result<()> {
-    let Some(preview) = state.completion_preview() else {
-        return Ok(());
-    };
     // Stop at the active pane's right edge so a long preview never draws over a neighbour.
     let available_width = context
         .content_x

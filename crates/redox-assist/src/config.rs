@@ -3,8 +3,10 @@ use std::path::PathBuf;
 use serde::Deserialize;
 
 use crate::backend::Api;
+use crate::error::AssistError;
 use crate::fim::FimTemplate;
-use crate::models::DEFAULT_MODEL;
+use crate::http::Endpoint;
+use crate::models::{self, DEFAULT_MODEL};
 
 /// The `[assist]` config section.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -104,9 +106,68 @@ impl Default for AssistConfig {
     }
 }
 
+impl AssistConfig {
+    /// Checks what can be checked without starting anything.
+    ///
+    /// `model` must be a built-in model id, or a Hugging Face `repo:quant`
+    /// (anything with a `/`), unless `model_path` is set or the server isn't
+    /// managed. An unmanaged server needs a valid `endpoint`.
+    pub fn validate(&self) -> Result<(), AssistError> {
+        if models::model(&self.model).is_none()
+            && self.managed
+            && self.model_path.is_none()
+            && !self.model.contains('/')
+        {
+            return Err(AssistError::UnknownModel(
+                self.model.clone(),
+                models::model_ids(),
+            ));
+        }
+        if !self.managed {
+            Endpoint::parse(&self.endpoint)?;
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validate_accepts_built_in_and_hugging_face_models() {
+        assert!(AssistConfig::default().validate().is_ok());
+        for model in ["qwen3-coder-30b-a3b", "someone/Some-Model-GGUF:Q4_K_M"] {
+            let config = AssistConfig {
+                model: model.to_string(),
+                ..AssistConfig::default()
+            };
+            assert!(config.validate().is_ok(), "{model}");
+        }
+    }
+
+    #[test]
+    fn validate_rejects_unknown_models_and_bad_endpoints() {
+        let unknown = AssistConfig {
+            model: "qwen-typo".to_string(),
+            ..AssistConfig::default()
+        };
+        assert!(matches!(
+            unknown.validate(),
+            Err(AssistError::UnknownModel(..))
+        ));
+        let local_file = AssistConfig {
+            model_path: Some(PathBuf::from("/models/custom.gguf")),
+            ..unknown.clone()
+        };
+        assert!(local_file.validate().is_ok());
+        let bad_endpoint = AssistConfig {
+            managed: false,
+            endpoint: "https://example.com".to_string(),
+            ..AssistConfig::default()
+        };
+        assert!(bad_endpoint.validate().is_err());
+    }
 
     #[test]
     fn empty_section_uses_defaults() {

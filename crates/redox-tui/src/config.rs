@@ -35,6 +35,7 @@ pub struct Config {
     pub mouse_scroll_step_vertical: u16,
     pub mouse_scroll_step_horizontal: u16,
     pub logging: LoggingConfig,
+    pub assist: redox_assist::AssistConfig,
     pub background_dimming: f32,
     pub undo_tree_history_size: usize,
     pub scrolloff: usize,
@@ -66,6 +67,7 @@ impl Default for Config {
             mouse_scroll_step_vertical: 3,
             mouse_scroll_step_horizontal: 3,
             logging: LoggingConfig::default(),
+            assist: redox_assist::AssistConfig::default(),
             background_dimming: DEFAULT_DIM_AMOUNT,
             undo_tree_history_size: DEFAULT_UNDO_HISTORY_SIZE,
             scrolloff: DEFAULT_SCROLLOFF_ROWS,
@@ -383,6 +385,9 @@ impl Config {
         if self.logging.max_events == 0 {
             bail!("logging.max_events must be at least 1");
         }
+        self.assist
+            .validate()
+            .context("invalid [assist] configuration")?;
         validate_percent(Some(self.zen.width_percent), "zen.width_percent")?;
         if self.zen.min_width == 0 {
             bail!("zen.min_width must be at least 1");
@@ -739,6 +744,9 @@ type_name = "#112233"
             "[animations]\ndashboard_logo_ms = 'fast'",
             "[animations]\nunknown_effect_ms = 100",
             "[animations]\nrain_fps = 61",
+            "[assist]\nmodel = 'qwen-typo'",
+            "[assist]\nmanaged = false\nendpoint = 'https://example.com'",
+            "[assist]\nenable = true",
         ] {
             assert!(
                 toml::from_str::<Config>(source)
@@ -756,6 +764,7 @@ type_name = "#112233"
         let reference = include_str!("../../../CONFIGURATION.md");
         let mut config: Config = toml::from_str(example).unwrap();
         config.validate().unwrap();
+        crate::event_loop::configured_input(&config).unwrap();
         let theme = &config.themes["vague"];
         let mut style = config.style_for_theme("vague").unwrap();
         for (name, _) in style.syntax_roles_mut() {

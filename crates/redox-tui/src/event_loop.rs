@@ -371,6 +371,10 @@ pub(crate) fn reload_runtime_config(
         if candidate.check_updates != active_config.check_updates {
             state.configure_update_checks(candidate.check_updates);
         }
+        // Restarting reloads the model, so only on a change.
+        if candidate.assist != active_config.assist {
+            state.configure_assist(candidate.assist.clone());
+        }
         state.configure_animations(candidate.animations);
         state.icons_enabled = candidate.icons_enabled;
         state.save = candidate.save;
@@ -549,6 +553,7 @@ pub(crate) fn run_terminal_session(
     window.set_auto_flush(false);
     let mut clipboard = Clipboard::new().ok();
     state.configure_update_checks(config.check_updates);
+    state.configure_assist(config.assist.clone());
 
     const MAX_EVENTS_PER_FRAME: usize = 256;
     const MAX_INPUT_TIME_PER_FRAME: Duration = Duration::from_millis(8);

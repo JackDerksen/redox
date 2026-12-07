@@ -116,26 +116,11 @@ pub struct Assist {
 }
 
 impl Assist {
-    /// Checks `config` without starting anything.
-    ///
-    /// `config.model` must be a built-in model id, or a Hugging Face
-    /// `repo:quant` (anything with a `/`), unless `model_path` is set or the
-    /// server isn't managed.
+    /// Checks `config` (see [`AssistConfig::validate`]) without starting
+    /// anything.
     pub fn new(config: AssistConfig) -> Result<Self, AssistError> {
+        config.validate()?;
         let model = models::model(&config.model);
-        if model.is_none()
-            && config.managed
-            && config.model_path.is_none()
-            && !config.model.contains('/')
-        {
-            return Err(AssistError::UnknownModel(
-                config.model.clone(),
-                models::model_ids(),
-            ));
-        }
-        if !config.managed {
-            Endpoint::parse(&config.endpoint)?;
-        }
         let template = config
             .template
             .or(model.map(|spec| spec.template))
@@ -187,8 +172,17 @@ impl Assist {
     }
 
     /// Starts the managed server (or connects to `endpoint`) and the worker.
-    /// Returns while the model is still loading; see [`Assist::status`].
+    /// Returns while the model is still loading; see [`Assist::status`]. A
+    /// failure is also kept for [`Assist::status`].
     pub fn start(&mut self) -> Result<(), AssistError> {
+        let result = self.try_start();
+        if let Err(error) = &result {
+            self.failure = Some(error.to_string());
+        }
+        result
+    }
+
+    fn try_start(&mut self) -> Result<(), AssistError> {
         if self.worker.is_some() {
             return Ok(());
         }
@@ -240,6 +234,22 @@ impl Assist {
         self.asleep = false;
     }
 
+    /// Turns suggestions on, starting the server, or off, stopping it.
+    pub fn set_enabled(&mut self, enabled: bool) -> Result<(), AssistError> {
+        self.config.enabled = enabled;
+        if enabled {
+            self.start()
+        } else {
+            self.stop();
+            self.failure = None;
+            Ok(())
+        }
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.config.enabled
+    }
+
     pub fn status(&self) -> AssistStatus {
         if self.worker.is_none() {
             return match (&self.failure, self.asleep) {
@@ -281,9 +291,8 @@ impl Assist {
             return RequestOutcome::Skipped(SkipReason::Disabled);
         }
         if self.asleep {
-            if let Err(error) = self.start() {
-                self.failure = Some(error.to_string());
-            }
+            // A failure is kept for status().
+            let _ = self.start();
             return RequestOutcome::Skipped(SkipReason::NotReady);
         }
         if !self.can_send() {
@@ -673,7 +682,7 @@ mod tests {
     }
 
     #[test]
-    fn restart_clears_a_failure() {
+    fn a_failed_start_shows_in_status_until_turned_off() {
         let mut assist = Assist::new(AssistConfig {
             enabled: true,
             server_path: PathBuf::from("/definitely/not/llama-server"),
@@ -682,9 +691,28 @@ mod tests {
         .unwrap();
         let error = assist.start().unwrap_err();
         assert!(matches!(error, AssistError::ServerNotFound { .. }));
-        assert_eq!(assist.status(), AssistStatus::Off);
+        assert!(
+            matches!(assist.status(), AssistStatus::Failed(message) if message.contains("llama-server"))
+        );
         assert!(assist.restart().is_err());
+        assert!(matches!(assist.status(), AssistStatus::Failed(_)));
+
+        assist.set_enabled(false).unwrap();
         assert_eq!(assist.status(), AssistStatus::Off);
+        assert!(!assist.is_enabled());
+        assert!(assist.set_enabled(true).is_err());
+        assert!(assist.is_enabled());
+    }
+
+    #[test]
+    fn turning_off_stops_requests() {
+        let (mut assist, _) = started(vec![Reply::Text("1")]);
+        assist.set_enabled(false).unwrap();
+        assert_eq!(assist.status(), AssistStatus::Off);
+        assert_eq!(
+            assist.request(&snapshot("let x = ", Pos::new(0, 8))),
+            RequestOutcome::Skipped(SkipReason::Disabled)
+        );
     }
 
     #[test]

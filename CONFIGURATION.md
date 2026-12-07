@@ -84,6 +84,8 @@ to the current directory:
 └── config.toml
 
 ~/.local/state/redox/
+├── assist/
+│   └── llama-server.log # Output of the inline-suggestion server, when Redox starts it
 ├── installed-tools.json
 ├── update-check.json
 ├── logs/                # Created only when logging is enabled
@@ -345,6 +347,99 @@ command line. From rain mode, `:` stops the animation and opens the command line
 directly. Logging errors appear as editor messages and do not stop editing; a
 failed `:log` command reports the failure instead of claiming that a report was
 saved.
+
+## Inline suggestions
+
+Redox can suggest code as ghost text while you type in insert mode, using a code
+model on your own machine. `Tab` accepts the suggestion. The model runs in a
+[llama.cpp](https://github.com/ggml-org/llama.cpp) `llama-server` process, which
+Redox starts and stops for you. Code is sent only to that local server, never
+to the internet. Suggestions are off by default.
+
+Install llama.cpp so `llama-server` is on `PATH` (`brew install llama.cpp` on
+macOS and Linux), then turn suggestions on:
+
+```toml
+[assist]
+enabled = true
+model = "qwen2.5-coder-1.5b"
+```
+
+The first start downloads the model into llama.cpp's cache, and later starts
+load it from there. Until the model is ready the status bar shows `✧`; once
+suggestions are ready it shows `✦`, and `✕` means the server failed. `:assist
+status` shows the reason for a failure and where the server's log is.
+
+| `model` | Download | Notes |
+| --- | --- | --- |
+| `qwen2.5-coder-1.5b` | 1.6 GB | The default. Fast on any recent machine. |
+| `qwen3-coder-30b-a3b` | 18.6 GB | Better suggestions. It needs about 21 GB of free memory, so use it on a machine with 32 GB or more. Each token uses only 3B of its parameters, so it stays quick on Apple Silicon. |
+
+Other models work too. Set `model` to a Hugging Face `repo:quant` such as
+`"ggml-org/Qwen2.5-Coder-7B-Q8_0-GGUF:Q8_0"`, or set `model_path` to a local
+`.gguf` file. Either way the model must support fill-in-the-middle prompts.
+Qwen coder models use Redox's default prompt format; set `template = "mellum"`
+for JetBrains Mellum.
+
+All options and their defaults:
+
+```toml
+[assist]
+enabled = false
+model = "qwen2.5-coder-1.5b"
+# model_path = "/path/to/model.gguf" # Use this file instead of downloading `model`
+# template = "qwen"                  # Prompt format: "qwen" or "mellum"; defaults to the model's
+managed = true                       # Start llama-server with Redox; false connects to `endpoint`
+server_path = "llama-server"
+server_args = []                     # Extra llama-server arguments, e.g. ["-ngl", "99"]
+# ctx_size = 16384                   # Context window; defaults to the model's
+endpoint = "http://127.0.0.1:8012"   # Used when managed = false
+api = "infill"                       # "infill", "completion", or "openai"
+debounce_ms = 100                    # Pause in typing before asking
+max_lines = 1                        # Lines one suggestion may span
+n_predict = 64                       # Most tokens per suggestion
+max_predict_ms = 500                 # Time limit once the first line is done
+request_timeout_ms = 30000
+prefix_lines = 256                   # Lines before the cursor sent as context
+suffix_lines = 64                    # Lines after the cursor sent as context
+extra_context = true                 # Also send code from files you recently left
+ring_chunks = 8
+chunk_lines = 64
+idle_shutdown_secs = 0               # Stop the server after this long idle; 0 keeps it running
+exclude = [".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "id_rsa*", "id_ed25519*", ".netrc", ".npmrc", "**/secrets/**"]
+```
+
+Suggestions appear only where the cursor is not inside a word, and when the
+rest of the line is empty or only closing brackets, quotes and punctuation.
+Typing the characters a suggestion predicted keeps it on screen; typing anything
+else asks again once you pause. Suggestions are hidden while the completion popup
+is open or a snippet is active, because `Tab` and `Enter` belong to them then.
+Close the popup with `ctrl+e` to see the suggestion.
+
+`max_lines` above 1 allows suggestions that span lines. The ghost text shows
+their first line and how many lines follow, and `Tab` inserts them all.
+
+Context comes from the current file around the cursor and from chunks of files
+you recently switched away from. `exclude` lists files that are never read for
+context or completed. A pattern without a `/` matches the file name; others
+match the path, where `*` and `?` stay within one directory and `**` crosses
+them. Setting `exclude` replaces the defaults, so copy the ones you want to
+keep.
+
+`idle_shutdown_secs` frees the model's memory after a quiet period. The next
+suggestion then starts the server again, and suggestions return once the model
+has loaded.
+
+To run the server yourself, for example on a GPU machine or with settings Redox
+does not offer, set `managed = false` and point `endpoint` at it. Redox accepts
+only `http://` endpoints. `api = "infill"` uses llama-server's `/infill`, which
+formats the prompt with the model's own tokens. `"completion"` sends a prompt
+Redox formats to `/completion`, and `"openai"` sends it to an OpenAI-compatible
+`/v1/completions`, with `model` as the model name.
+
+`:assist on`, `:assist off` and `:assist toggle` change suggestions for the
+current session only. `:config reload` restarts the server only when `[assist]`
+has changed.
 
 ## Which-key
 
@@ -767,6 +862,7 @@ with its own which-key description.
 | Editing and clipboard | `delete_char`, `toggle_comments`, `yank`, `delete`, `paste`, `paste_before`, `yank_system`, `paste_system` |
 | Splits | `split_horizontal`, `split_vertical`, `close_split`, `focus_left`, `focus_down`, `focus_up`, `focus_right` |
 | Completion | `completion_next`, `completion_previous`, `completion_accept`, `completion_cancel` |
+| Inline suggestions | `suggestion_accept` (`Tab`: next snippet field, the suggestion, or a tab), `suggestion_accept_word`, `suggestion_accept_line` |
 | Finder | `finder_next`, `finder_previous`, `finder_open`, `finder_cancel` |
 | Surfaces | `surface_open`, `surface_parent` |
 | Pinboard | `pin_next`, `pin_previous`, `pin_open`, `pin_assign`, `pin_delete` |

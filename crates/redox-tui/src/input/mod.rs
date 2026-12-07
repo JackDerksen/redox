@@ -69,7 +69,11 @@ pub enum InputAction {
     CompletionMovePrev,
     CompletionAccept,
     CompletionCancel,
+    /// Tab: jump to the next snippet field, accept an inline suggestion, or
+    /// insert a tab.
     SnippetNext,
+    AssistAcceptWord,
+    AssistAcceptLine,
     SurfaceOpenSelected,
     SurfaceGoParent,
     ScrollHalfPage {
@@ -3115,6 +3119,9 @@ fn configured_action(name: &str) -> anyhow::Result<(InputAction, &'static str)> 
         "completion_previous" => InputAction::CompletionMovePrev,
         "completion_accept" => InputAction::CompletionAccept,
         "completion_cancel" => InputAction::CompletionCancel,
+        "suggestion_accept" => InputAction::SnippetNext,
+        "suggestion_accept_word" => InputAction::AssistAcceptWord,
+        "suggestion_accept_line" => InputAction::AssistAcceptLine,
         "finder_next" => InputAction::FinderMoveNext,
         "finder_previous" => InputAction::FinderMovePrev,
         "finder_open" => InputAction::FinderEnter,
@@ -3203,6 +3210,9 @@ fn input_action_description(action: &InputAction) -> &'static str {
         InputAction::CompletionMovePrev => "Previous completion",
         InputAction::CompletionAccept => "Accept completion",
         InputAction::CompletionCancel => "Cancel completion",
+        InputAction::SnippetNext => "Next snippet field or accept suggestion",
+        InputAction::AssistAcceptWord => "Accept suggestion word",
+        InputAction::AssistAcceptLine => "Accept suggestion line",
         InputAction::FinderMoveNext => "Next result",
         InputAction::FinderMovePrev => "Previous result",
         InputAction::FinderEnter => "Open result",
@@ -3413,6 +3423,9 @@ fn map_key_with_state(
                 KeyKind::Enter if unmodified(mods) => InputAction::CompletionAccept,
                 KeyKind::Tab if ctrl_only(mods) => InputAction::TriggerSymbolInfo,
                 KeyKind::Tab if unmodified(mods) => InputAction::SnippetNext,
+                // As in copilot.vim; Ctrl+arrows switch spaces on macOS.
+                KeyKind::Right if alt_only(mods) => InputAction::AssistAcceptWord,
+                KeyKind::Right if ctrl_alt_only(mods) => InputAction::AssistAcceptLine,
 
                 KeyKind::Up if unmodified(mods) => InputAction::Motion {
                     motion: Motion::Up,
@@ -3998,6 +4011,24 @@ fn ctrl_shift_only(mods: KeyModifiers) -> bool {
 
 fn shifted_char_key(key: KeyKind, c: char) -> bool {
     matches!(key, KeyKind::Char(actual) if actual == c || actual == c.to_ascii_uppercase())
+}
+
+fn alt_only(mods: KeyModifiers) -> bool {
+    mods == KeyModifiers {
+        ctrl: false,
+        shift: false,
+        alt: true,
+        super_key: false,
+    }
+}
+
+fn ctrl_alt_only(mods: KeyModifiers) -> bool {
+    mods == KeyModifiers {
+        ctrl: true,
+        shift: false,
+        alt: true,
+        super_key: false,
+    }
 }
 
 fn ctrl_key(mods: KeyModifiers, key: KeyKind, c: char) -> bool {
@@ -4736,6 +4767,24 @@ mod tests {
                 EditorMode::Insert,
                 key_event(KeyKind::Tab, KeyModifiers::none()),
                 InputAction::SnippetNext,
+            ),
+            (
+                EditorMode::Insert,
+                key_event(KeyKind::Right, KeyModifiers::alt()),
+                InputAction::AssistAcceptWord,
+            ),
+            (
+                EditorMode::Insert,
+                key_event(
+                    KeyKind::Right,
+                    KeyModifiers {
+                        ctrl: true,
+                        shift: false,
+                        alt: true,
+                        super_key: false,
+                    },
+                ),
+                InputAction::AssistAcceptLine,
             ),
             (
                 EditorMode::Insert,

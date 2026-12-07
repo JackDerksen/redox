@@ -120,6 +120,9 @@ line.
 | `:undo-tree` | Open and focus the undo tree panel, focus it when it is open, or close it when it has focus. |
 | `:lsp list` | Open the language tools marketplace. |
 | `:lsp status` | Show the active buffer's detected language tools. |
+| `:assist` / `:assist status` | Show whether inline suggestions are on, the model, and how long the last suggestion took. |
+| `:assist on` / `:assist off` / `:assist toggle` | Turn inline suggestions on or off for this session, starting or stopping the model server. |
+| `:assist restart` | Restart the model server, for example after it exits. |
 
 Command and subcommand completions appear as ghost text at the end of the input,
 regardless of cursor position. Press `Tab` from anywhere in the input to accept
@@ -397,7 +400,7 @@ Completion controls:
 | `ctrl+shift+k` | Request completions in insert mode. |
 | `ctrl+n` / `ctrl+p` or `Down` / `Up` | Move through completion results. |
 | `Enter` | Accept the selected completion. |
-| `tab` | Jump to the next snippet placeholder. |
+| `tab` | Jump to the next snippet placeholder, or accept the inline suggestion. |
 | `ctrl+e` | Close completions. |
 | `Escape` | Leave insert mode. |
 
@@ -446,6 +449,28 @@ Other language tool commands:
 | `gd` | Go to symbol definition. |
 | `ctrl+i` | Show symbol info. |
 | Typing code or `ctrl+shift+k` | Request completions. |
+
+### Inline suggestions
+
+Redox can suggest the rest of a line as grey ghost text, using a small code
+model on your own machine. Nothing leaves your computer. Suggestions are off by
+default: install llama.cpp (`brew install llama.cpp`), set `[assist] enabled =
+true` in your config, and run `:config reload`. The first start downloads the
+model. See [inline suggestions](CONFIGURATION.md#inline-suggestions) for models,
+memory needs, and options.
+
+| Keys | Behaviour |
+| ---- | --------- |
+| Pausing while typing | Ask for a suggestion at the cursor. |
+| `tab` | Accept the suggestion. Snippet placeholders come first, and without a suggestion `tab` inserts a tab. |
+| `alt+right` | Accept the suggestion's next word. |
+| `ctrl+alt+right` | Accept the rest of the suggestion's line. |
+| Typing the suggested text | Keep the rest of the suggestion on screen. |
+
+Suggestions stay hidden while the completion popup is open; `ctrl+e` closes it.
+The status bar shows `✦` when suggestions are ready, `✧` while the model loads,
+and `✕` if the server failed. Repeating an edit with `.` or a macro inserts the
+text you accepted without asking the model again.
 
 ## Editing and motion
 
