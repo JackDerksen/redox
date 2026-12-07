@@ -45,6 +45,7 @@ max_events = 5000 # Events per session; older closed sessions are pruned to this
 [assist]
 enabled = false
 model = "qwen2.5-coder-1.5b" # Or "qwen3-coder-30b-a3b": better, but needs a 32 GB machine
+multiline = true # Suggest several lines at once on an empty line; false keeps to one line
 idle_shutdown_secs = 0 # Free the model's memory after this long idle; 0 keeps it loaded
 
 # Zen mode toggles with <leader>z or :zen. Popup percentages use the zen width.

@@ -123,6 +123,7 @@ line.
 | `:assist` / `:assist status` | Show whether inline suggestions are on, the model, and how long the last suggestion took. |
 | `:assist on` / `:assist off` / `:assist toggle` | Turn inline suggestions on or off for this session, starting or stopping the model server. |
 | `:assist restart` | Restart the model server, for example after it exits. |
+| `:assist multiline` / `:assist multiline on` / `:assist multiline off` | Switch between suggestions of several lines and of one line, for this session. |
 
 Command and subcommand completions appear as ghost text at the end of the input,
 regardless of cursor position. Press `Tab` from anywhere in the input to accept
@@ -452,8 +453,8 @@ Other language tool commands:
 
 ### Inline suggestions
 
-Redox can suggest the rest of a line as grey ghost text, using a small code
-model on your own machine. Nothing leaves your computer. Suggestions are off by
+Redox can suggest the rest of a line, or the next few lines, as grey ghost text,
+using a small code model on your own machine. Nothing leaves your computer. Suggestions are off by
 default: install llama.cpp (`brew install llama.cpp`), set `[assist] enabled =
 true` in your config, and run `:config reload`. The first start downloads the
 model. See [inline suggestions](CONFIGURATION.md#inline-suggestions) for models,
@@ -462,11 +463,14 @@ memory needs, and options.
 | Keys | Behaviour |
 | ---- | --------- |
 | Pausing while typing | Ask for a suggestion at the cursor. |
-| `tab` | Accept the suggestion. Snippet placeholders come first, and without a suggestion `tab` inserts a tab. |
+| `tab` | Accept the whole suggestion. Snippet placeholders come first, and without a suggestion `tab` inserts a tab. |
 | `alt+right` | Accept the suggestion's next word. |
-| `ctrl+alt+right` | Accept the rest of the suggestion's line. |
+| `ctrl+alt+right` | Accept the rest of the suggestion's line, then its next line each time after. |
 | Typing the suggested text | Keep the rest of the suggestion on screen. |
 
+On an empty line a suggestion may run to several lines. They show under the
+cursor and push the code below down until you accept or dismiss them.
+`:assist multiline off` keeps suggestions to one line.
 Suggestions stay hidden while the completion popup is open; `ctrl+e` closes it.
 The status bar shows an icon while suggestions are on. It is dim while the model
 loads and takes the error colour if the server failed. Repeating an edit with `.` or a macro inserts the

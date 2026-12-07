@@ -567,7 +567,7 @@ pub(crate) fn draw_editor_overlays(
         hide_editor_cursor = true;
     } else if let Some(context) = &cursor.context {
         if let Some(preview) = state.assist_preview() {
-            draw_completion_preview_at(state, style, background_style, window, context, &preview)?;
+            draw_assist_preview(state, style, background_style, window, context, preview)?;
         }
         state.clamp_symbol_info_scroll(vw);
         if let Some(popup) = state.symbol_info_popup(vw) {
@@ -716,6 +716,47 @@ pub(crate) fn draw_completion_preview_at(
             diagnostic,
             preview_width,
         )?;
+    }
+    Ok(())
+}
+
+/// Draws a suggestion: its first line at the cursor, and each further line in
+/// the gap the buffer left under the cursor row. Lines that don't fit in the
+/// pane are counted at the end of the last one that does.
+fn draw_assist_preview(
+    state: &EditorState,
+    style: &UiStyle,
+    background_style: &UiStyle,
+    window: &mut dyn Window,
+    context: &CursorContext,
+    mut preview: CompletionPreview,
+) -> minui::Result<()> {
+    let mut lines = state.assist_ghost_lines();
+    let room = context.bottom.saturating_sub(context.y).saturating_sub(1) as usize;
+    let hidden = lines.len().saturating_sub(room);
+    lines.truncate(room);
+    if hidden > 0 {
+        let last = lines.last_mut().unwrap_or(&mut preview.text);
+        if !last.is_empty() {
+            last.push(' ');
+        }
+        let plural = if hidden == 1 { "" } else { "s" };
+        last.push_str(&format!("… +{hidden} line{plural}"));
+    }
+    draw_completion_preview_at(state, style, background_style, window, context, &preview)?;
+
+    // The view scrolls and clips each line the way the code around it is.
+    let mut text_area = WindowView {
+        window,
+        x_offset: context.content_x,
+        y_offset: 0,
+        scroll_x: u16::try_from(context.scroll_x).unwrap_or(u16::MAX),
+        scroll_y: 0,
+        width: context.text_w,
+        height: context.bottom,
+    };
+    for (row, line) in (context.y + 1..).zip(&lines) {
+        text_area.write_str_styled(row, 0, line, style.completion_ghost.into())?;
     }
     Ok(())
 }

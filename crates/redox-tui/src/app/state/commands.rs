@@ -303,6 +303,13 @@ const COMMANDS: &[CommandDefinition] = &[
         run: |state, _| state.command_assist("status"),
     },
     CommandDefinition {
+        names: &["assist multiline"],
+        editor_context: |_, _| false,
+        run: |state, argument| {
+            state.command_assist(format!("multiline {argument}").trim_end());
+        },
+    },
+    CommandDefinition {
         names: &["macros"],
         editor_context: |_, _| false,
         run: |state, _| state.command_list_macros(),

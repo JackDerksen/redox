@@ -99,6 +99,8 @@ pub(crate) struct ScriptedBackend {
 
 pub(crate) enum Reply {
     Text(&'static str),
+    /// An answer the server stopped at a limit.
+    CutShort(&'static str),
     Fail(&'static str),
     /// Block until cancelled.
     Hang,
@@ -131,6 +133,12 @@ impl CompletionBackend for ScriptedBackend {
         match reply {
             Some(Reply::Text(text)) => Ok(Completion {
                 text: text.to_string(),
+                cut_short: false,
+                timings: None,
+            }),
+            Some(Reply::CutShort(text)) => Ok(Completion {
+                text: text.to_string(),
+                cut_short: true,
                 timings: None,
             }),
             Some(Reply::Fail(message)) => Err(AssistError::Decode(message.to_string())),
@@ -142,6 +150,7 @@ impl CompletionBackend for ScriptedBackend {
             }
             None => Ok(Completion {
                 text: String::new(),
+                cut_short: false,
                 timings: None,
             }),
         }

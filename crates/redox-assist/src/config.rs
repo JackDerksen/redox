@@ -35,8 +35,10 @@ pub struct AssistConfig {
     pub api: Api,
     /// How long typing must pause before asking for a suggestion.
     pub debounce_ms: u64,
-    /// The most lines one suggestion may span. 1 keeps suggestions on the
-    /// cursor line.
+    /// Suggest several lines at once where nothing follows the cursor on its
+    /// line. Off keeps every suggestion on the cursor line.
+    pub multiline: bool,
+    /// The most lines one multi-line suggestion may span.
     pub max_lines: usize,
     /// The most tokens one suggestion may generate.
     pub n_predict: u32,
@@ -76,9 +78,10 @@ impl Default for AssistConfig {
             endpoint: "http://127.0.0.1:8012".to_string(),
             api: Api::Infill,
             debounce_ms: 100,
-            max_lines: 1,
-            n_predict: 64,
-            max_predict_ms: 500,
+            multiline: true,
+            max_lines: 8,
+            n_predict: 128,
+            max_predict_ms: 1000,
             request_timeout_ms: 30_000,
             prefix_lines: 256,
             suffix_lines: 64,
@@ -107,6 +110,15 @@ impl Default for AssistConfig {
 }
 
 impl AssistConfig {
+    /// The most lines a suggestion may span under these settings.
+    pub fn line_limit(&self) -> usize {
+        if self.multiline {
+            self.max_lines.max(1)
+        } else {
+            1
+        }
+    }
+
     /// Checks what can be checked without starting anything.
     ///
     /// `model` must be a built-in model id, or a Hugging Face `repo:quant`
@@ -133,6 +145,22 @@ impl AssistConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn multiline_off_limits_suggestions_to_one_line() {
+        let config = AssistConfig::default();
+        assert_eq!(config.line_limit(), 8);
+        let single = AssistConfig {
+            multiline: false,
+            ..config.clone()
+        };
+        assert_eq!(single.line_limit(), 1);
+        let zero = AssistConfig {
+            max_lines: 0,
+            ..config
+        };
+        assert_eq!(zero.line_limit(), 1);
+    }
 
     #[test]
     fn validate_accepts_built_in_and_hugging_face_models() {

@@ -21,7 +21,7 @@ use crate::exclude::ExcludeList;
 use crate::fim::FimTemplate;
 use crate::http::Endpoint;
 use crate::models::{self, ModelSpec};
-use crate::postprocess::clean_completion;
+use crate::postprocess::{clean_completion, without_unfinished_line};
 use crate::server::{ManagedServer, ModelSource, ServerLaunch, ServerState};
 use crate::suggestion::{Suggestion, SuggestionCache};
 use crate::worker::{AssistWorker, Job};
@@ -128,7 +128,7 @@ impl Assist {
         let limits = ContextLimits {
             prefix_lines: config.prefix_lines,
             suffix_lines: config.suffix_lines,
-            max_lines: config.max_lines.max(1),
+            max_lines: config.line_limit(),
             max_line_chars: MAX_LINE_CHARS,
         };
         Ok(Self {
@@ -248,6 +248,18 @@ impl Assist {
 
     pub fn is_enabled(&self) -> bool {
         self.config.enabled
+    }
+
+    /// Switches between suggestions of several lines and of one. An answer
+    /// still on its way was asked for under the old setting, so it is dropped.
+    pub fn set_multiline(&mut self, multiline: bool) {
+        self.config.multiline = multiline;
+        self.limits.max_lines = self.config.line_limit();
+        self.cancel();
+    }
+
+    pub fn is_multiline(&self) -> bool {
+        self.limits.max_lines > 1
     }
 
     pub fn status(&self) -> AssistStatus {
@@ -386,7 +398,12 @@ impl Assist {
                     if in_flight.warm {
                         continue;
                     }
-                    let text = clean_completion(&completion.text, &in_flight.context);
+                    let raw = if completion.cut_short {
+                        without_unfinished_line(&completion.text)
+                    } else {
+                        &completion.text
+                    };
+                    let text = clean_completion(raw, &in_flight.context);
                     // Remember "nothing" too, so this spot isn't asked again.
                     self.cache
                         .insert(in_flight.cache_key, text.clone().unwrap_or_default());
@@ -483,6 +500,7 @@ fn display_path(path: Option<&Path>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::context::LineMode;
     use crate::test_support::{Reply, ScriptedBackend};
     use std::thread;
 
@@ -527,7 +545,7 @@ mod tests {
 
     #[test]
     fn asks_cleans_and_caches() {
-        let (mut assist, backend) = started(vec![Reply::Text("42;   \nmore")]);
+        let (mut assist, backend) = started(vec![Reply::Text("42;   \n")]);
         let snap = snapshot("let x = ", Pos::new(0, 8));
         assert_eq!(assist.request(&snap), RequestOutcome::Sent);
         let suggestion = settle(&mut assist).unwrap();
@@ -540,6 +558,47 @@ mod tests {
         }
         assert_eq!(backend.seen().len(), 1);
         assert_eq!(assist.status(), AssistStatus::Ready);
+    }
+
+    #[test]
+    fn suggests_several_lines_only_while_multiline_is_on() {
+        let (mut assist, backend) = started(vec![
+            Reply::Text("a();\n    b();"),
+            Reply::Text("a();\n    b();"),
+        ]);
+        let snap = snapshot("fn main() {\n    \n}\n", Pos::new(1, 4));
+        assert!(assist.is_multiline());
+        assert_eq!(assist.request(&snap), RequestOutcome::Sent);
+        assert_eq!(settle(&mut assist).unwrap().text(), "a();\n    b();");
+
+        // The one-line answer is its own cache entry, so the model is asked again.
+        assist.set_multiline(false);
+        assert!(!assist.is_multiline());
+        assert_eq!(assist.request(&snap), RequestOutcome::Sent);
+        assert_eq!(settle(&mut assist).unwrap().text(), "a();");
+        let seen = backend.seen();
+        assert_eq!(seen[0].context.mode, LineMode::Multi { max_lines: 8 });
+        assert_eq!(seen[1].context.mode, LineMode::Single);
+
+        assist.set_multiline(true);
+        match assist.request(&snap) {
+            RequestOutcome::Cached(cached) => assert_eq!(cached.text(), "a();\n    b();"),
+            other => panic!("expected a cache hit, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_cut_off_answer_loses_its_unfinished_line() {
+        let (mut assist, _) = started(vec![
+            Reply::CutShort("let a = 1;\n    let b = a +"),
+            Reply::CutShort("let total = a +"),
+        ]);
+        assist.request(&snapshot("fn main() {\n    \n}\n", Pos::new(1, 4)));
+        assert_eq!(settle(&mut assist).unwrap().text(), "let a = 1;");
+
+        // One unfinished line is still worth showing.
+        assist.request(&snapshot("fn other() {\n    \n}\n", Pos::new(1, 4)));
+        assert_eq!(settle(&mut assist).unwrap().text(), "let total = a +");
     }
 
     #[test]

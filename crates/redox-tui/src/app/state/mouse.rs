@@ -890,12 +890,18 @@ impl EditorState {
         if rect.width <= gutter {
             return None;
         }
-        let line = buffer.clamp_line(
-            cursor.scroll_y_lines.saturating_add(
-                row.clamp(rect.y, rect.y + rect.height - 1)
-                    .saturating_sub(rect.y) as usize,
-            ),
-        );
+        let mut row_offset = row
+            .clamp(rect.y, rect.y + rect.height - 1)
+            .saturating_sub(rect.y) as usize;
+        // A multi-line suggestion pushes the lines under the cursor down.
+        if active && let Some(cursor_row) = cursor.cursor.line.checked_sub(cursor.scroll_y_lines) {
+            row_offset = super::assist::line_offset_around_ghost_rows(
+                row_offset,
+                cursor_row,
+                self.assist_ghost_rows(),
+            );
+        }
+        let line = buffer.clamp_line(cursor.scroll_y_lines.saturating_add(row_offset));
         let cell = cursor.scroll_x_cells.saturating_add(
             column
                 .clamp(rect.x, rect.x + rect.width - 1)

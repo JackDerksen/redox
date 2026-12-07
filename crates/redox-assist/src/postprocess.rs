@@ -42,6 +42,17 @@ pub fn clean_completion(raw: &str, context: &CursorContext) -> Option<String> {
     Some(text)
 }
 
+/// Drops the last line of an answer the server cut off at a limit.
+///
+/// llama-server reports the same stop for its token limit, its time limit and
+/// its indent rule (the answer left the cursor's block). The first two end
+/// partway through a line; the third leaves that line's indent behind. In
+/// each case the last line is not worth showing. An answer of one line stays:
+/// half a line still completes what is being typed.
+pub fn without_unfinished_line(raw: &str) -> &str {
+    raw.rfind('\n').map_or(raw, |end| &raw[..end])
+}
+
 /// Where the suggestion leaves the cursor's block, or starts repeating the
 /// code already below the cursor.
 ///
@@ -177,6 +188,20 @@ mod tests {
         assert_eq!(clean_completion(raw, &ctx).as_deref(), Some("x += 1;"));
         let raw = "a\na\nb";
         assert_eq!(clean_completion(raw, &ctx).as_deref(), Some("a\na\nb"));
+    }
+
+    #[test]
+    fn a_cut_off_answer_ends_at_its_last_whole_line() {
+        // The token and time limits stop partway through a line.
+        assert_eq!(without_unfinished_line("a();\n    b(1, "), "a();");
+        // The indent rule leaves the indent of the line it removed.
+        assert_eq!(without_unfinished_line("return 1;\n    "), "return 1;");
+        assert_eq!(without_unfinished_line("a();\nb();\n"), "a();\nb();");
+        assert_eq!(
+            without_unfinished_line("let total = a +"),
+            "let total = a +"
+        );
+        assert_eq!(without_unfinished_line(""), "");
     }
 
     #[test]

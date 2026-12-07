@@ -199,6 +199,35 @@ pub(crate) fn draw_line_numbers(
     Ok(())
 }
 
+/// Draws the gutter of rows that belong to no line: no number or marker, the
+/// same separator and padding, so the gutter runs unbroken past them.
+pub(crate) fn draw_blank_gutter_rows(
+    window: &mut dyn Window,
+    style: &UiStyle,
+    (gutter_w, marker_width): (u16, u16),
+    padding_w: u16,
+    rows: std::ops::Range<u16>,
+) -> minui::Result<()> {
+    if gutter_w == 0 {
+        return Ok(());
+    }
+    let sep_x = gutter_w.saturating_sub(1);
+    let number = " ".repeat(sep_x.saturating_sub(marker_width) as usize);
+    let pad = " ".repeat(padding_w as usize);
+    let color = style.gutter_line_number;
+    for row in rows {
+        window.write_str_styled(row, marker_width, &number, color.into())?;
+        window.write_str_styled(row, sep_x, "▕", color.into())?;
+        window.write_str_styled(
+            row,
+            gutter_w,
+            &pad,
+            TextStyle::new(style.theme.bg, style.theme.bg).into(),
+        )?;
+    }
+    Ok(())
+}
+
 pub(crate) struct PaneGutterLayout {
     pub(crate) content_x: u16,
     pub(crate) gutter_w: u16,

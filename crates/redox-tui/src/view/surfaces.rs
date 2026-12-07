@@ -217,6 +217,7 @@ pub(crate) fn draw_substitute_preview_view(
             height: text_h,
             has_line_numbers: state.pane_options(state.active_pane_id()).has_line_numbers,
             colors: background_style.editor_text,
+            ghost_rows: 0,
         },
         window,
         BufferHighlights {

@@ -260,15 +260,29 @@ impl EditorState {
             .chars()
             .skip(cursor.col)
             .collect();
-        let mut text = suggestion
-            .first_line()
-            .replace('\t', &" ".repeat(crate::SOFT_TAB_WIDTH));
-        let more = suggestion.line_count().saturating_sub(1);
-        if more > 0 {
-            let plural = if more == 1 { "" } else { "s" };
-            text.push_str(&format!(" … +{more} line{plural}"));
-        }
+        let text = ghost_text(suggestion.first_line());
         Some(CompletionPreview { text, suffix })
+    }
+
+    /// The suggestion's lines after its first. Each is drawn as ghost text in
+    /// a row of its own under the cursor line, pushing the code there down.
+    pub(crate) fn assist_ghost_lines(&self) -> Vec<String> {
+        self.visible_assist_suggestion()
+            .map(|suggestion| {
+                suggestion
+                    .text()
+                    .split('\n')
+                    .skip(1)
+                    .map(ghost_text)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// How many rows the suggestion needs under the cursor line.
+    pub(crate) fn assist_ghost_rows(&self) -> usize {
+        self.visible_assist_suggestion()
+            .map_or(0, |suggestion| suggestion.line_count().saturating_sub(1))
     }
 
     pub(crate) fn assist_indicator(&self) -> Option<AssistIndicator> {
@@ -372,12 +386,24 @@ impl EditorState {
                     engine.set_enabled(true)
                 }
             }
+            "multiline" | "multiline toggle" => {
+                engine.set_multiline(!engine.config().multiline);
+                Ok(())
+            }
+            "multiline on" => {
+                engine.set_multiline(true);
+                Ok(())
+            }
+            "multiline off" => {
+                engine.set_multiline(false);
+                Ok(())
+            }
             "" | "status" => {
                 self.command_assist_status();
                 return;
             }
             _ => {
-                self.set_status("usage: assist [on|off|toggle|restart|status]");
+                self.set_status("usage: assist [on|off|toggle|restart|status|multiline [on|off]]");
                 return;
             }
         };
@@ -417,9 +443,17 @@ impl EditorState {
                 (format!("failed: {message}"), StatusMessageStyle::Error)
             }
         };
+        let length = if engine.is_multiline() {
+            format!("up to {} lines", engine.config().line_limit())
+        } else if engine.config().multiline {
+            "one line (max_lines is 1)".to_string()
+        } else {
+            format!("one line; {} allows more", status_key(":assist multiline"))
+        };
         let mut lines = vec![
             (format!("Inline suggestions: {state}"), style),
             (format!("Model: {model}"), StatusMessageStyle::Normal),
+            (format!("Length: {length}"), StatusMessageStyle::Normal),
         ];
         if let Some(timings) = engine.last_timings() {
             lines.push((
@@ -441,6 +475,26 @@ impl EditorState {
             ));
         }
         self.set_status_lines(lines);
+    }
+}
+
+/// A suggestion's line as it is drawn: tabs take the width typed ones would.
+fn ghost_text(line: &str) -> String {
+    line.replace('\t', &" ".repeat(crate::SOFT_TAB_WIDTH))
+}
+
+/// The buffer line a click `row_offset` rows below the top of the view lands
+/// on, counted from the first line shown, while `ghost_rows` rows of a
+/// suggestion sit under the cursor row. A click on the suggestion counts as a
+/// click on the cursor line.
+pub(super) fn line_offset_around_ghost_rows(
+    row_offset: usize,
+    cursor_row: usize,
+    ghost_rows: usize,
+) -> usize {
+    match row_offset.checked_sub(cursor_row) {
+        Some(below) => cursor_row + below.saturating_sub(ghost_rows),
+        None => row_offset,
     }
 }
 
@@ -497,6 +551,7 @@ mod tests {
             let text = self.replies.lock().unwrap().pop_front().unwrap_or("");
             Ok(Completion {
                 text: text.to_string(),
+                cut_short: false,
                 timings: None,
             })
         }
@@ -629,6 +684,235 @@ mod tests {
         press(&mut state, InputAction::AssistAcceptLine);
         assert_eq!(line(&state, 0), "let x = foo(bar, baz);");
         assert_eq!(ghost(&state), None);
+    }
+
+    const BLOCK: &str = "fn main() {\n    \n}\nfn other() {}\n";
+    const THREE_LINES: &str = "let a = 1;\n    let b = 2;\n    a + b";
+
+    /// Starts inserting at the end of the empty line in [`BLOCK`].
+    fn insert_in_block(model: &FakeModel) -> EditorState {
+        let mut state = editor(BLOCK, model);
+        press(
+            &mut state,
+            InputAction::Motion {
+                motion: redox_core::motion::Motion::Down,
+                count: 1,
+            },
+        );
+        press(
+            &mut state,
+            InputAction::EnterInsert(crate::input::InsertKind::AppendLineEnd),
+        );
+        settle(&mut state);
+        state
+    }
+
+    fn draw(state: &mut EditorState, width: u16, height: u16) -> crate::tests::TestWindow {
+        let mut window = crate::tests::TestWindow::new(width, height);
+        crate::view::draw_buffer_view(
+            state,
+            &crate::ui::UiStyle::default(),
+            &mut window,
+            &mut crate::app::FramePerfSample::default(),
+        )
+        .unwrap();
+        window
+    }
+
+    /// The first row showing `text`, and the row as drawn.
+    fn row_with(window: &crate::tests::TestWindow, height: u16, text: &str) -> (u16, String) {
+        (0..height)
+            .map(|row| (row, window.row_text(row)))
+            .find(|(_, drawn)| drawn.contains(text))
+            .unwrap_or_else(|| panic!("no row shows {text:?}"))
+    }
+
+    #[test]
+    fn a_multi_line_suggestion_opens_rows_under_the_cursor() {
+        let model = FakeModel::new(&[THREE_LINES]);
+        let mut state = insert_in_block(&model);
+        assert_eq!(ghost(&state).as_deref(), Some("let a = 1;"));
+        assert_eq!(state.assist_ghost_lines(), ["    let b = 2;", "    a + b"]);
+        assert_eq!(state.assist_ghost_rows(), 2);
+
+        let window = draw(&mut state, 60, 16);
+        let (first, _) = row_with(&window, 16, "let a = 1;");
+        let second = window.row_text(first + 1);
+        let third = window.row_text(first + 2);
+        assert!(second.contains("    let b = 2;"), "{second:?}");
+        assert!(third.contains("    a + b"), "{third:?}");
+        // The suggestion's rows belong to no line, so they carry no number.
+        for row in [&second, &third] {
+            let gutter = row.split('▕').next().unwrap();
+            assert!(gutter.trim().is_empty(), "{row:?}");
+        }
+        // The code under the cursor moves down by the two rows.
+        let closing = window.row_text(first + 3);
+        assert!(closing.trim_end().ends_with('}'), "{closing:?}");
+        assert!(
+            closing.split('▕').next().unwrap().contains('1'),
+            "{closing:?}"
+        );
+        assert!(window.row_text(first + 4).contains("fn other() {}"));
+
+        press(&mut state, InputAction::SnippetNext);
+        assert_eq!(line(&state, 1), "    let a = 1;");
+        assert_eq!(line(&state, 2), "    let b = 2;");
+        assert_eq!(line(&state, 3), "    a + b");
+        assert_eq!(line(&state, 4), "}");
+        assert_eq!(state.active_cursor_pos(), Pos::new(3, 9));
+        assert_eq!(state.assist_ghost_rows(), 0);
+
+        // Without a suggestion the rows close up again.
+        let window = draw(&mut state, 60, 16);
+        let (last, _) = row_with(&window, 16, "a + b");
+        assert!(window.row_text(last + 1).trim_end().ends_with('}'));
+    }
+
+    #[test]
+    fn a_multi_line_suggestion_is_accepted_a_line_at_a_time() {
+        let model = FakeModel::new(&[THREE_LINES]);
+        let mut state = insert_in_block(&model);
+
+        press(&mut state, InputAction::AssistAcceptLine);
+        assert_eq!(line(&state, 1), "    let a = 1;");
+        assert_eq!(ghost(&state).as_deref(), Some(""));
+        assert_eq!(state.assist_ghost_lines(), ["    let b = 2;", "    a + b"]);
+        let window = draw(&mut state, 60, 16);
+        let (first, _) = row_with(&window, 16, "let a = 1;");
+        assert!(window.row_text(first + 1).contains("let b = 2;"));
+        assert!(window.row_text(first + 3).trim_end().ends_with('}'));
+
+        press(&mut state, InputAction::AssistAcceptLine);
+        assert_eq!(line(&state, 2), "    let b = 2;");
+        assert_eq!(state.assist_ghost_lines(), ["    a + b"]);
+        press(&mut state, InputAction::AssistAcceptLine);
+        assert_eq!(line(&state, 3), "    a + b");
+        assert_eq!(line(&state, 4), "}");
+        assert!(!state.has_assist_suggestion());
+        assert_eq!(model.requests(), 1);
+    }
+
+    #[test]
+    fn lines_that_do_not_fit_are_counted_on_the_last_row_that_does() {
+        let model = FakeModel::new(&["g1\n    g2\n    g3\n    g4\n    g5\n    g6\n    g7"]);
+        let mut state = insert_in_block(&model);
+        assert_eq!(state.assist_ghost_rows(), 6);
+
+        let height = 7;
+        let window = draw(&mut state, 60, height);
+        let (first, _) = row_with(&window, height, "g1");
+        let shown = (first + 1..height)
+            .filter(|row| {
+                let drawn = window.row_text(*row);
+                (2..=7).any(|line| drawn.contains(&format!("    g{line}")))
+            })
+            .count();
+        assert!((1..6).contains(&shown), "{shown} rows shown");
+        let (_, last) = row_with(&window, height, "… +");
+        let hidden = 6 - shown;
+        let plural = if hidden == 1 { "" } else { "s" };
+        assert!(
+            last.contains(&format!("g{} … +{hidden} line{plural}", shown + 1)),
+            "{last:?}"
+        );
+        // Nothing of the suggestion reaches the status bar.
+        assert!(!window.row_text(height - 1).contains("    g"));
+    }
+
+    #[test]
+    fn only_the_active_pane_makes_room_for_a_suggestion() {
+        let model = FakeModel::new(&[THREE_LINES]);
+        let mut state = editor(BLOCK, &model);
+        state.split_active_pane(crate::app::state::SplitAxis::Vertical);
+        press(
+            &mut state,
+            InputAction::Motion {
+                motion: redox_core::motion::Motion::Down,
+                count: 1,
+            },
+        );
+        press(
+            &mut state,
+            InputAction::EnterInsert(crate::input::InsertKind::AppendLineEnd),
+        );
+        settle(&mut state);
+        assert_eq!(state.assist_ghost_rows(), 2);
+
+        let window = draw(&mut state, 100, 16);
+        let (first, _) = row_with(&window, 16, "let a = 1;");
+        assert!(window.row_text(first + 1).contains("let b = 2;"));
+        assert!(window.row_text(first + 2).contains("a + b"));
+        // One pane shows `}` right under the cursor line, the other two rows lower.
+        let closing_rows: Vec<u16> = (0..16)
+            .filter(|row| {
+                window.row_text(*row).contains('}') && !window.row_text(*row).contains('{')
+            })
+            .collect();
+        assert_eq!(closing_rows, [first + 1, first + 3]);
+    }
+
+    #[test]
+    fn clicks_under_a_suggestion_land_on_the_line_drawn_there() {
+        assert_eq!(line_offset_around_ghost_rows(1, 2, 3), 1);
+        assert_eq!(line_offset_around_ghost_rows(2, 2, 3), 2);
+        assert_eq!(line_offset_around_ghost_rows(3, 2, 3), 2);
+        assert_eq!(line_offset_around_ghost_rows(5, 2, 3), 2);
+        assert_eq!(line_offset_around_ghost_rows(6, 2, 3), 3);
+        assert_eq!(line_offset_around_ghost_rows(6, 2, 0), 6);
+
+        let _lock = super::super::global_test_state_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let model = FakeModel::new(&[THREE_LINES]);
+        let mut state = insert_in_block(&model);
+        let (config, _) = crate::launch::LaunchConfig {
+            default_only: true,
+            ..crate::launch::LaunchConfig::default()
+        }
+        .load()
+        .unwrap();
+        state.configure_mouse(
+            config.mouse,
+            config.mouse_invert_vertical,
+            config.mouse_invert_horizontal,
+            config.mouse_scroll_step_vertical,
+            config.mouse_scroll_step_horizontal,
+        );
+        let window = draw(&mut state, 60, 16);
+        let (row, drawn) = row_with(&window, 16, "fn other() {}");
+        let column = drawn.chars().position(|c| c == 'o').unwrap() as u16;
+        let mut clipboard = None;
+        crate::event_loop::handle_editor_event(
+            &mut state,
+            &mut clipboard,
+            minui::prelude::input::Event::MouseClick {
+                x: column,
+                y: row,
+                button: minui::MouseButton::Left,
+            },
+        );
+        assert_eq!(state.active_cursor_pos().line, 3);
+    }
+
+    #[test]
+    fn multiline_can_be_switched_off_and_on() {
+        let model = FakeModel::new(&[THREE_LINES, THREE_LINES]);
+        let mut state = insert_in_block(&model);
+        assert_eq!(state.assist_ghost_rows(), 2);
+
+        state.command_assist("multiline off");
+        assert!(!state.assist.engine.as_ref().unwrap().is_multiline());
+        settle(&mut state);
+        assert_eq!(ghost(&state).as_deref(), Some("let a = 1;"));
+        assert_eq!(state.assist_ghost_rows(), 0);
+        assert_eq!(model.requests(), 2);
+
+        state.command_assist("multiline");
+        assert!(state.assist.engine.as_ref().unwrap().is_multiline());
+        settle(&mut state);
+        assert_eq!(state.assist_ghost_rows(), 2, "served from the cache");
+        assert_eq!(model.requests(), 2);
     }
 
     #[test]

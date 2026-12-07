@@ -38,7 +38,7 @@ pub use exclude::ExcludeList;
 pub use fim::FimTemplate;
 pub use http::Endpoint;
 pub use models::{DEFAULT_MODEL, MODELS, ModelSpec, ModelTier};
-pub use postprocess::clean_completion;
+pub use postprocess::{clean_completion, without_unfinished_line};
 pub use server::{ManagedServer, ModelSource, ServerLaunch, ServerState};
 pub use suggestion::{Suggestion, SuggestionCache, TypeThrough};
 pub use worker::{AssistWorker, Job, WorkerEvent};

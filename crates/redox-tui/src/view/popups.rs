@@ -234,6 +234,7 @@ fn draw_popup_background_content(
                 height,
                 has_line_numbers: true,
                 colors: background_style.editor_text,
+                ghost_rows: 0,
             },
             window,
             BufferHighlights {

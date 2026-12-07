@@ -9,6 +9,7 @@ use redox_core::{BufferId, TextBuffer};
 use crate::GUTTER_CONTENT_PADDING;
 use crate::app::state::{HighlightKind, OneShotHighlight};
 use crate::app::{EditorState, FramePerfSample};
+use crate::ui::helpers::RowGapWindow;
 use crate::ui::overlays::{
     HighlightFade, LineDecorations, YankHighlight, active_delimiter_highlights,
     active_scope_indent_guides, draw_delimiter_highlights, draw_indent_guides,
@@ -25,8 +26,8 @@ use crate::view::cells::{
     visual_selection_visible_cells,
 };
 use crate::view::gutter::{
-    PaneGutterLayout, draw_active_gutter, draw_gutter_padding, draw_line_numbers,
-    line_number_gutter_width, marker_column_visible,
+    PaneGutterLayout, draw_active_gutter, draw_blank_gutter_rows, draw_gutter_padding,
+    draw_line_numbers, line_number_gutter_width, marker_column_visible,
 };
 use crate::view::line::{
     LineHighlights, draw_inline_diagnostic, draw_line_with_highlights, draw_plain_line,
@@ -39,6 +40,69 @@ pub(crate) struct BufferDrawOptions {
     pub(crate) height: u16,
     pub(crate) has_line_numbers: bool,
     pub(crate) colors: TextStyle,
+    /// Rows to leave under the cursor line for a multi-line suggestion.
+    pub(crate) ghost_rows: usize,
+}
+
+/// The gap a multi-line suggestion opens under the cursor row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct GhostGap {
+    /// The cursor's row.
+    pub(crate) after: u16,
+    /// How many rows the gap takes: as many as the suggestion needs and the
+    /// view has left under the cursor.
+    pub(crate) rows: u16,
+}
+
+impl GhostGap {
+    pub(crate) fn new(ghost_rows: usize, cursor_row: Option<u16>, height: u16) -> Option<Self> {
+        let after = cursor_row?;
+        let room = height.checked_sub(after)?.saturating_sub(1);
+        let rows = ghost_rows.min(room as usize) as u16;
+        (rows > 0).then_some(Self { after, rows })
+    }
+
+    fn range(self) -> std::ops::Range<u16> {
+        self.after + 1..self.after + 1 + self.rows
+    }
+}
+
+/// Draws the gap's rows empty: a gutter with no line number, and blank text
+/// for the suggestion to go over.
+fn draw_ghost_gap(
+    window: &mut dyn Window,
+    style: &UiStyle,
+    colors: TextStyle,
+    (gutter_w, marker_w): (u16, u16),
+    viewport: &SnapshotViewport,
+    gap: GhostGap,
+) -> minui::Result<()> {
+    draw_blank_gutter_rows(
+        window,
+        style,
+        (gutter_w, marker_w),
+        GUTTER_CONTENT_PADDING,
+        gap.range(),
+    )?;
+    let blank = " ".repeat(viewport.text_w);
+    let color_column = visible_color_column(
+        viewport.scroll_x,
+        viewport.text_w,
+        style.layout.color_column,
+        style.theme.color_column,
+    );
+    for row in gap.range() {
+        window.write_str_styled(row, viewport.content_x, &blank, colors.into())?;
+        if let Some((column, bg)) = color_column {
+            window.write_str_styled(
+                row,
+                viewport.content_x.saturating_add(column as u16),
+                " ",
+                colors.with_colors(colors.fg, bg).into(),
+            )?;
+        }
+    }
+    Ok(())
 }
 
 pub(crate) struct BufferHighlights<'a> {
@@ -108,6 +172,36 @@ pub(crate) fn draw_active_buffer(
             (snapshot, spec, scroll_x, snapshot_time)
         });
     perf.snapshot += snapshot_time;
+    let gap = GhostGap::new(
+        state.assist_ghost_rows(),
+        spec.visible.then_some(spec.y),
+        text_h,
+    );
+    let mut gapped;
+    let window: &mut dyn Window = match gap {
+        Some(gap) => {
+            draw_ghost_gap(
+                window,
+                background_style,
+                editor_text,
+                (gutter.gutter_w, u16::from(gutter.show_marker_column)),
+                &SnapshotViewport {
+                    content_x,
+                    scroll_x,
+                    text_w: text_w as usize,
+                },
+                gap,
+            )?;
+            gapped = RowGapWindow {
+                window,
+                after: gap.after,
+                rows: gap.rows,
+                height: text_h,
+            };
+            &mut gapped
+        }
+        None => window,
+    };
     let overlay_start = Instant::now();
     let search_highlights =
         state.active_search_highlight_ranges(snapshot.first_line(), snapshot.line_count());
@@ -242,6 +336,7 @@ pub(crate) fn draw_active_buffer(
         content_x,
         text_w,
         height: text_h,
+        bottom: text_h,
         scroll_x,
     }))
 }
@@ -259,6 +354,7 @@ pub(crate) fn draw_buffer_snapshot_for_id(
         height,
         has_line_numbers,
         colors,
+        ghost_rows,
     } = options;
     let BufferHighlights {
         visual_selection,
@@ -315,6 +411,36 @@ pub(crate) fn draw_buffer_snapshot_for_id(
             height,
         };
         let snapshot = view.render_line_cache.snapshot(buffer, &viewport);
+        let cursor_row = cursor
+            .line
+            .checked_sub(scroll_y)
+            .and_then(|row| u16::try_from(row).ok())
+            .filter(|_| preview.is_none());
+        let mut gapped;
+        let window: &mut dyn Window = match GhostGap::new(ghost_rows, cursor_row, height) {
+            Some(gap) => {
+                draw_ghost_gap(
+                    &mut *window,
+                    style,
+                    colors,
+                    (gutter_w, u16::from(show_marker_column)),
+                    &SnapshotViewport {
+                        content_x,
+                        scroll_x,
+                        text_w: text_w as usize,
+                    },
+                    gap,
+                )?;
+                gapped = RowGapWindow {
+                    window: &mut *window,
+                    after: gap.after,
+                    rows: gap.rows,
+                    height,
+                };
+                &mut gapped
+            }
+            None => &mut *window,
+        };
         let analysis_version = view.analysis_version();
         let scope_guides_enabled = scope_guides_enabled(syntax_language);
         let syntax_scope = (focus_scope || scope_guides_enabled)

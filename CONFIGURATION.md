@@ -398,9 +398,10 @@ server_args = []                     # Extra llama-server arguments, e.g. ["-ngl
 endpoint = "http://127.0.0.1:8012"   # Used when managed = false
 api = "infill"                       # "infill", "completion", or "openai"
 debounce_ms = 100                    # Pause in typing before asking
-max_lines = 1                        # Lines one suggestion may span
-n_predict = 64                       # Most tokens per suggestion
-max_predict_ms = 500                 # Time limit once the first line is done
+multiline = true                     # Suggest several lines at once on an empty line
+max_lines = 8                        # Most lines one suggestion may span
+n_predict = 128                      # Most tokens per suggestion
+max_predict_ms = 1000                # Time limit once the first line is done
 request_timeout_ms = 30000
 prefix_lines = 256                   # Lines before the cursor sent as context
 suffix_lines = 64                    # Lines after the cursor sent as context
@@ -418,8 +419,20 @@ else asks again once you pause. Suggestions are hidden while the completion popu
 is open or a snippet is active, because `Tab` and `Enter` belong to them then.
 Close the popup with `ctrl+e` to see the suggestion.
 
-`max_lines` above 1 allows suggestions that span lines. The ghost text shows
-their first line and how many lines follow, and `Tab` inserts them all.
+With `multiline` on, a suggestion may span up to `max_lines` lines where nothing
+follows the cursor on its line, such as on a new line inside a function. The
+extra lines show as ghost text in rows of their own under the cursor, and the
+code below moves down to make room, as it will once you accept. Lines that do
+not fit in the window are counted at the end of the last one that does. `Tab`
+inserts the whole suggestion; `ctrl+alt+right` inserts it a line at a time.
+Where text follows the cursor, a suggestion always stays on the cursor line.
+
+Longer suggestions take longer to arrive: the default model writes a little
+over 100 tokens a second on an M4 Pro, and nothing shows until the answer is
+complete. `max_predict_ms` and `n_predict` cap that wait. A suggestion that reaches
+either limit ends at its last whole line. Set `multiline = false` to keep every
+suggestion on the cursor line, or use `:assist multiline` to switch for the
+current session.
 
 Context comes from the current file around the cursor and from chunks of files
 you recently switched away from. `exclude` lists files that are never read for
@@ -443,8 +456,8 @@ Redox starts its server with a random API key, so web pages open in your browser
 cannot reach it through localhost. It sends no key to a server you run
 yourself, so start that one without `--api-key`.
 
-`:assist on`, `:assist off` and `:assist toggle` change suggestions for the
-current session only. `:config reload` restarts the server only when `[assist]`
+`:assist on`, `:assist off`, `:assist toggle` and `:assist multiline` change
+suggestions for the current session only. `:config reload` restarts the server only when `[assist]`
 has changed.
 
 ## Which-key

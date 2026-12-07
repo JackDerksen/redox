@@ -252,3 +252,131 @@ impl minui::Window for PartialWindow<'_> {
         self.view.clear_area(y1, x1, y2, x2)
     }
 }
+
+/// Opens a gap in what is drawn through it: rows below `after` land `rows`
+/// lower, and whatever falls past `height` is dropped. The lines of a
+/// multi-line suggestion go in the gap, so the code under the cursor sits
+/// where it will once the suggestion is accepted.
+pub(crate) struct RowGapWindow<'a> {
+    pub(crate) window: &'a mut dyn minui::Window,
+    pub(crate) after: u16,
+    pub(crate) rows: u16,
+    pub(crate) height: u16,
+}
+
+impl RowGapWindow<'_> {
+    fn row(&self, y: u16) -> Option<u16> {
+        let y = if y > self.after {
+            y.checked_add(self.rows)?
+        } else {
+            y
+        };
+        (y < self.height).then_some(y)
+    }
+}
+
+impl minui::Window for RowGapWindow<'_> {
+    fn write_str(&mut self, y: u16, x: u16, s: &str) -> minui::Result<()> {
+        self.write_str_styled(y, x, s, minui::Style::new())
+    }
+
+    fn write_str_colored(
+        &mut self,
+        y: u16,
+        x: u16,
+        s: &str,
+        colors: ColorPair,
+    ) -> minui::Result<()> {
+        self.write_str_styled(y, x, s, colors.into())
+    }
+
+    fn write_str_styled(
+        &mut self,
+        y: u16,
+        x: u16,
+        text: &str,
+        style: minui::Style,
+    ) -> minui::Result<()> {
+        match self.row(y) {
+            Some(y) => self.window.write_str_styled(y, x, text, style),
+            None => Ok(()),
+        }
+    }
+
+    fn flush(&mut self) -> minui::Result<()> {
+        self.window.flush()
+    }
+
+    fn request_cursor(&mut self, cursor: minui::window::CursorSpec) {
+        if let Some(y) = self.row(cursor.y) {
+            self.window
+                .request_cursor(minui::window::CursorSpec { y, ..cursor });
+        }
+    }
+
+    fn clear_cursor_request(&mut self) {
+        self.window.clear_cursor_request();
+    }
+
+    fn set_cursor_position(&mut self, x: u16, y: u16) -> minui::Result<()> {
+        match self.row(y) {
+            Some(y) => self.window.set_cursor_position(x, y),
+            None => Ok(()),
+        }
+    }
+
+    fn show_cursor(&mut self, show: bool) -> minui::Result<()> {
+        self.window.show_cursor(show)
+    }
+
+    fn get_size(&self) -> (u16, u16) {
+        self.window.get_size()
+    }
+
+    fn clear_screen(&mut self) -> minui::Result<()> {
+        self.window.clear_screen()
+    }
+
+    fn clear_line(&mut self, y: u16) -> minui::Result<()> {
+        match self.row(y) {
+            Some(y) => self.window.clear_line(y),
+            None => Ok(()),
+        }
+    }
+
+    fn clear_area(&mut self, y1: u16, x1: u16, y2: u16, x2: u16) -> minui::Result<()> {
+        for y in y1..=y2 {
+            if let Some(y) = self.row(y) {
+                self.window.clear_area(y, x1, y, x2)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod row_gap_tests {
+    use super::RowGapWindow;
+    use crate::tests::TestWindow;
+    use minui::Window;
+
+    #[test]
+    fn rows_below_the_gap_move_down_and_the_overflow_is_dropped() {
+        let mut inner = TestWindow::new(4, 6);
+        let mut window = RowGapWindow {
+            window: &mut inner,
+            after: 1,
+            rows: 2,
+            height: 5,
+        };
+        for row in 0..5 {
+            window
+                .write_str_styled(row, 0, &row.to_string(), minui::Style::new())
+                .unwrap();
+        }
+        let drawn: Vec<String> = (0..6)
+            .map(|row| inner.row_text(row).trim().to_string())
+            .collect();
+        assert_eq!(drawn, ["0", "1", "", "", "2", ""]);
+    }
+}

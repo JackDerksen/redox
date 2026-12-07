@@ -122,6 +122,11 @@ pub(crate) fn draw_split_editor_panes(
                     height: rect.height,
                     has_line_numbers: options.has_line_numbers,
                     colors: pane_style.editor_text,
+                    ghost_rows: if is_active_pane {
+                        state.assist_ghost_rows()
+                    } else {
+                        0
+                    },
                 },
                 &mut pane_window,
                 BufferHighlights {
@@ -186,6 +191,8 @@ pub(crate) struct CursorContext {
     pub(crate) content_x: u16,
     pub(crate) text_w: u16,
     pub(crate) height: u16,
+    /// The row just past the pane's text.
+    pub(crate) bottom: u16,
     pub(crate) scroll_x: usize,
 }
 
@@ -225,6 +232,7 @@ pub(crate) fn active_split_cursor_context(
         content_x,
         text_w,
         height: rect.height,
+        bottom: rect.y.saturating_add(rect.height),
         scroll_x,
     })
 }

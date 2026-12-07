@@ -2822,6 +2822,7 @@ fn undo_redo_feedback_fades_locally_and_clears_on_edits_or_no_op() {
                 height: 8,
                 has_line_numbers: false,
                 colors: style.editor_text,
+                ghost_rows: 0,
             },
             &mut window,
             crate::view::buffer::BufferHighlights {

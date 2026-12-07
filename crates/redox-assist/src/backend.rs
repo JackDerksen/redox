@@ -64,6 +64,9 @@ impl Timings {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Completion {
     pub text: String,
+    /// The server stopped at a limit and not at the model's own end, so the
+    /// last line may be unfinished.
+    pub cut_short: bool,
     pub timings: Option<Timings>,
 }
 
@@ -292,6 +295,7 @@ pub(crate) fn parse_llama_response(body: &[u8]) -> Result<Completion, AssistErro
         .ok_or_else(|| AssistError::Decode("no `content` in the response".to_string()))?;
     Ok(Completion {
         text: text.to_string(),
+        cut_short: value.get("stop_type").and_then(Value::as_str) == Some("limit"),
         timings: value.get("timings").and_then(parse_timings),
     })
 }
@@ -305,6 +309,10 @@ pub(crate) fn parse_openai_response(body: &[u8]) -> Result<Completion, AssistErr
         .ok_or_else(|| AssistError::Decode("no `choices[0].text` in the response".to_string()))?;
     Ok(Completion {
         text: text.to_string(),
+        cut_short: value
+            .pointer("/choices/0/finish_reason")
+            .and_then(Value::as_str)
+            == Some("length"),
         timings: value.get("timings").and_then(parse_timings),
     })
 }
@@ -419,6 +427,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(completion.text, "42;");
+        assert!(!completion.cut_short);
         let timings = completion.timings.unwrap();
         assert_eq!(timings.cached_tokens, 900);
         assert_eq!(timings.prompt_tokens, 12);
@@ -431,6 +440,24 @@ mod tests {
         assert_eq!(completion.text, "42;");
         assert!(completion.timings.is_none());
         assert!(parse_openai_response(br#"{"choices":[]}"#).is_err());
+    }
+
+    #[test]
+    fn notices_answers_the_server_cut_off() {
+        let llama = |stop: &str| {
+            let body = format!(r#"{{"content":"a\n  b","stop_type":"{stop}"}}"#);
+            parse_llama_response(body.as_bytes()).unwrap().cut_short
+        };
+        assert!(llama("limit"));
+        assert!(!llama("eos"));
+        assert!(!llama("word"));
+
+        let openai = |reason: &str| {
+            let body = format!(r#"{{"choices":[{{"text":"a","finish_reason":"{reason}"}}]}}"#);
+            parse_openai_response(body.as_bytes()).unwrap().cut_short
+        };
+        assert!(openai("length"));
+        assert!(!openai("stop"));
     }
 
     #[test]
@@ -526,6 +553,7 @@ mod tests {
     fn answers_lose_the_partial_word_or_are_dropped() {
         let answer = |text: &str| Completion {
             text: text.to_string(),
+            cut_short: false,
             timings: None,
         };
         assert_eq!(unheal(answer("entry(word)"), "en").text, "try(word)");
