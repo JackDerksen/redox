@@ -80,8 +80,21 @@ pub enum SkipReason {
     NotHere,
     /// The model already had nothing to suggest at this exact spot.
     NothingToSuggest,
-    /// A warm-up would cancel a real request.
+    /// A warm-up or prefetch would cancel a real request.
     Busy,
+    /// A prefetch found the answer already cached.
+    Known,
+}
+
+/// Why a request was sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    /// Shows the answer when it arrives.
+    Show,
+    /// Caches the prompt on the server; generates nothing.
+    Warm,
+    /// Caches the answer for a spot the cursor may reach next.
+    Prefetch,
 }
 
 #[derive(Debug)]
@@ -92,7 +105,7 @@ struct InFlight {
     anchor: Pos,
     cache_key: u64,
     context: CursorContext,
-    warm: bool,
+    purpose: Purpose,
 }
 
 #[derive(Debug)]
@@ -312,22 +325,36 @@ impl Assist {
 
     /// Asks for a suggestion at the snapshot's cursor, cancelling any
     /// earlier request.
+    /// A prefetch already asking for this spot is kept and answers instead.
     pub fn request(&mut self, snapshot: &Snapshot) -> RequestOutcome {
-        self.send(snapshot, false)
+        self.send(snapshot, Purpose::Show)
     }
 
     /// Sends the context without generating anything, so the server caches
     /// the prompt and the next real request is fast. Use it when a buffer
-    /// gains focus or the editor goes idle. Skipped while a real request is
-    /// in flight.
+    /// gains focus or the editor goes idle. Where the cursor isn't somewhere
+    /// to suggest, it sends the context at the end of the cursor line, which
+    /// shares everything before it. Skipped while anything is in flight.
     pub fn warm(&mut self, snapshot: &Snapshot) -> RequestOutcome {
         if self.is_busy() {
             return RequestOutcome::Skipped(SkipReason::Busy);
         }
-        self.send(snapshot, true)
+        self.send(snapshot, Purpose::Warm)
     }
 
-    fn send(&mut self, snapshot: &Snapshot, warm: bool) -> RequestOutcome {
+    /// Asks for a suggestion at a spot the cursor may reach next, such as the
+    /// end of the suggestion showing, and keeps the answer in the cache. If
+    /// the cursor gets there, [`Assist::request`] answers from the cache, or
+    /// takes over the prefetch if it hasn't finished. Skipped while anything
+    /// is in flight.
+    pub fn prefetch(&mut self, snapshot: &Snapshot) -> RequestOutcome {
+        if self.is_busy() {
+            return RequestOutcome::Skipped(SkipReason::Busy);
+        }
+        self.send(snapshot, Purpose::Prefetch)
+    }
+
+    fn send(&mut self, snapshot: &Snapshot, purpose: Purpose) -> RequestOutcome {
         if !self.config.enabled {
             return RequestOutcome::Skipped(SkipReason::Disabled);
         }
@@ -346,23 +373,50 @@ impl Assist {
         {
             return RequestOutcome::Skipped(SkipReason::Excluded);
         }
-        let Some(context) = cursor_context(&snapshot.buffer, snapshot.cursor, &self.limits) else {
+        let context =
+            cursor_context(&snapshot.buffer, snapshot.cursor, &self.limits).or_else(|| {
+                let line_end = Pos::new(snapshot.cursor.line, usize::MAX);
+                (purpose == Purpose::Warm)
+                    .then(|| cursor_context(&snapshot.buffer, line_end, &self.limits))
+                    .flatten()
+            });
+        let Some(context) = context else {
             return RequestOutcome::Skipped(SkipReason::NotHere);
         };
         self.last_used = Instant::now();
         let path = display_path(snapshot.path.as_deref());
         let key = cache_key(&path, &context);
-        if !warm && let Some(text) = self.cache.get(key) {
-            self.cancel();
-            if text.is_empty() {
-                return RequestOutcome::Skipped(SkipReason::NothingToSuggest);
+        match purpose {
+            Purpose::Show => {
+                if let Some(text) = self.cache.get(key) {
+                    self.cancel();
+                    if text.is_empty() {
+                        return RequestOutcome::Skipped(SkipReason::NothingToSuggest);
+                    }
+                    return RequestOutcome::Cached(Suggestion::new(
+                        snapshot.buffer_key,
+                        snapshot.version,
+                        snapshot.cursor,
+                        text,
+                    ));
+                }
+                if let Some(in_flight) = self.in_flight.as_mut()
+                    && in_flight.purpose == Purpose::Prefetch
+                    && in_flight.cache_key == key
+                {
+                    in_flight.purpose = Purpose::Show;
+                    in_flight.buffer_key = snapshot.buffer_key;
+                    in_flight.version = snapshot.version;
+                    in_flight.anchor = snapshot.cursor;
+                    return RequestOutcome::Sent;
+                }
             }
-            return RequestOutcome::Cached(Suggestion::new(
-                snapshot.buffer_key,
-                snapshot.version,
-                snapshot.cursor,
-                text,
-            ));
+            Purpose::Prefetch => {
+                if self.cache.get(key).is_some() {
+                    return RequestOutcome::Skipped(SkipReason::Known);
+                }
+            }
+            Purpose::Warm => {}
         }
         let Some(worker) = &self.worker else {
             return RequestOutcome::Skipped(SkipReason::NotReady);
@@ -379,7 +433,11 @@ impl Assist {
                 } else {
                     Vec::new()
                 },
-                n_predict: if warm { 0 } else { self.config.n_predict },
+                n_predict: if purpose == Purpose::Warm {
+                    0
+                } else {
+                    self.config.n_predict
+                },
                 max_predict_ms: self.config.max_predict_ms,
             },
         });
@@ -390,7 +448,7 @@ impl Assist {
             anchor: snapshot.cursor,
             cache_key: key,
             context,
-            warm,
+            purpose,
         });
         RequestOutcome::Sent
     }
@@ -424,13 +482,16 @@ impl Assist {
                     if completion.timings.is_some() {
                         self.last_timings = completion.timings;
                     }
-                    if in_flight.warm {
+                    if in_flight.purpose == Purpose::Warm {
                         continue;
                     }
                     let text = finish_completion(&completion, &in_flight.context);
                     // Remember "nothing" too, so this spot isn't asked again.
                     self.cache
                         .insert(in_flight.cache_key, text.clone().unwrap_or_default());
+                    if in_flight.purpose == Purpose::Prefetch {
+                        continue;
+                    }
                     ready = text.map(|text| {
                         Suggestion::new(
                             in_flight.buffer_key,
@@ -453,6 +514,18 @@ impl Assist {
             worker.cancel();
         }
         self.in_flight = None;
+    }
+
+    /// Cancels a request to show a suggestion, as when the cursor leaves its
+    /// spot. A warm-up or prefetch runs on: the cursor may be headed for it.
+    pub fn cancel_request(&mut self) {
+        if self
+            .in_flight
+            .as_ref()
+            .is_some_and(|in_flight| in_flight.purpose == Purpose::Show)
+        {
+            self.cancel();
+        }
     }
 
     /// True while an answer is awaited; poll until it isn't.
@@ -689,6 +762,67 @@ mod tests {
         );
         assert_eq!(settle(&mut assist), None);
         assert_eq!(backend.seen()[0].n_predict, 0);
+    }
+
+    #[test]
+    fn a_prefetched_answer_is_kept_for_when_the_cursor_gets_there() {
+        let (mut assist, backend) = started(vec![Reply::Text("b();")]);
+        let next = snapshot("fn main() {\n    a();\n    \n}\n", Pos::new(2, 4));
+        assert_eq!(assist.prefetch(&next), RequestOutcome::Sent);
+        assert!(settle(&mut assist).is_none(), "a prefetch shows nothing");
+        assert_eq!(backend.seen().len(), 1);
+        let RequestOutcome::Cached(suggestion) = assist.request(&next) else {
+            panic!("the prefetched answer is cached");
+        };
+        assert_eq!(suggestion.text(), "b();");
+        assert_eq!(
+            assist.prefetch(&next),
+            RequestOutcome::Skipped(SkipReason::Known)
+        );
+    }
+
+    #[test]
+    fn a_request_takes_over_a_prefetch_for_the_same_spot() {
+        let (mut assist, backend) = started(vec![Reply::Text("b();")]);
+        let next = snapshot("fn main() {\n    a();\n    \n}\n", Pos::new(2, 4));
+        assert_eq!(assist.prefetch(&next), RequestOutcome::Sent);
+        // Accepting leaves the old spot, then asks at the new one.
+        assist.cancel_request();
+        let shown = Snapshot {
+            version: 2,
+            ..next.clone()
+        };
+        assert_eq!(assist.request(&shown), RequestOutcome::Sent);
+        let suggestion = settle(&mut assist).expect("the prefetch answers");
+        assert_eq!(suggestion.text(), "b();");
+        assert_eq!(suggestion.version, 2);
+        assert_eq!(backend.seen().len(), 1, "nothing was sent twice");
+    }
+
+    #[test]
+    fn leaving_a_spot_cancels_its_request_but_not_a_prefetch() {
+        let (mut assist, _) = started(vec![Reply::Text("1;"), Reply::Text("2;")]);
+        assist.request(&snapshot("let x = ", Pos::new(0, 8)));
+        assist.cancel_request();
+        assert!(!assist.is_busy());
+        assist.prefetch(&snapshot("let y = ", Pos::new(0, 8)));
+        assist.cancel_request();
+        assert!(assist.is_busy());
+    }
+
+    #[test]
+    fn warming_up_in_front_of_code_sends_the_line_end() {
+        let (mut assist, backend) = started(vec![Reply::Text("")]);
+        let snap = snapshot("fn main() {}\n", Pos::new(0, 3));
+        assert_eq!(assist.warm(&snap), RequestOutcome::Sent);
+        settle(&mut assist);
+        let requests = backend.seen();
+        assert_eq!(requests[0].context.prompt, "fn main() {}");
+        assert_eq!(requests[0].n_predict, 0);
+        assert_eq!(
+            assist.request(&snap),
+            RequestOutcome::Skipped(SkipReason::NotHere)
+        );
     }
 
     #[test]

@@ -10,8 +10,9 @@ itself, or connect to one you run. Requests go over plain HTTP to localhost.
 
 ## What the crate does
 
-- **Models.** A small built-in list: Qwen2.5-Coder 1.5B (the default, fast)
-  and Qwen3-Coder 30B-A3B (heavy, smarter). A local `.gguf` file works too.
+- **Models.** A small built-in list: Qwen2.5-Coder 1.5B (the default, fast),
+  Qwen2.5-Coder 7B, and Qwen3-Coder 30B-A3B (heavy, smarter). A local `.gguf`
+  file works too, and the model can change while the editor runs.
 - **Server.** Starts `llama-server` with settings tuned for completion (a fixed
   context window, one slot, KV-cache reuse), watches `/health`, and stops it.
 - **Context.** Builds the text before and after the cursor, plus a ring of
@@ -20,7 +21,9 @@ itself, or connect to one you run. Requests go over plain HTTP to localhost.
 - **Requests.** Sends fill-in-the-middle requests to llama-server's `/infill`,
   or to `/completion` / OpenAI-style `/v1/completions` with a prompt Redox
   formats itself. A background worker answers only the latest request and
-  cancels the rest.
+  cancels the rest. Warm-ups send the context ahead of a request so the
+  server has it cached, and a prefetch asks for the suggestion that follows
+  the one showing, so accepting it brings the next one at once.
 - **Cleanup.** Trims what the model returns so a suggestion never repeats the
   code after the cursor or runs past the end of the block.
 - **Suggestions.** Accept all, a word or a line, and keep a suggestion alive

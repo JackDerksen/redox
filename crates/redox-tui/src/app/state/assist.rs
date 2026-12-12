@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use redox_assist::{
-    Assist, AssistConfig, AssistStatus, RequestOutcome, Snapshot, Suggestion, TypeThrough,
+    Assist, AssistConfig, AssistStatus, RequestOutcome, SkipReason, Snapshot, Suggestion,
+    TypeThrough,
 };
 use redox_core::{BufferId, BufferKind, BufferLoadPhase, Pos};
 
@@ -15,6 +16,15 @@ use super::{EditorMode, EditorState, StatusMessageStyle, status_key};
 
 /// How often to check on a server that is still loading its model.
 const STARTING_POLL_INTERVAL: Duration = Duration::from_millis(250);
+
+/// How long the cursor rests outside insert mode before the server is sent
+/// its surroundings to cache, so the first suggestion there is quick.
+const WARM_DELAY: Duration = Duration::from_millis(400);
+
+/// Lines the cursor may move before the server needs warming up again. The
+/// server reuses its cache across smaller moves by itself, so warming up
+/// only after a jump, or in another file, keeps the model mostly idle.
+const WARM_REGION_LINES: usize = 64;
 
 #[derive(Debug, Default)]
 pub(super) struct AssistState {
@@ -28,6 +38,22 @@ pub(super) struct AssistState {
     status: Option<AssistStatus>,
     /// The buffer and line in focus, remembered as context on leaving them.
     focus: Option<(BufferId, usize)>,
+    /// Skip the pause before the next request: a suggestion was just accepted,
+    /// so nobody is typing.
+    ask_now: bool,
+    /// The region the cursor rests in outside insert mode, and when to warm
+    /// the server up there.
+    rest: Option<Rest>,
+    warm_at: Option<Instant>,
+    /// Where the server was last warmed up.
+    warmed: Option<Rest>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Rest {
+    buffer: BufferId,
+    /// The cursor line over [`WARM_REGION_LINES`].
+    region: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,6 +123,7 @@ impl EditorState {
         if let Some(suggestion) = engine.poll() {
             self.assist.suggestion = Some(suggestion);
             self.request_redraw();
+            self.prefetch_assist();
         }
         if self.assist.status.as_ref() != Some(&status) {
             self.assist.status = Some(status);
@@ -124,13 +151,21 @@ impl EditorState {
         if became_ready {
             // Requests made while the model loaded were skipped; ask again.
             self.assist.seen = None;
+            self.assist.rest = None;
+            self.assist.warmed = None;
         }
         if spot != self.assist.seen {
             self.assist.seen = spot;
+            let ask_now = std::mem::take(&mut self.assist.ask_now);
             if let Some(engine) = self.assist.engine.as_mut() {
-                engine.cancel();
-                self.assist.due_at = (spot.is_some() && self.assist.suggestion.is_none())
-                    .then(|| now + engine.debounce());
+                engine.cancel_request();
+                let pause = if ask_now {
+                    Duration::ZERO
+                } else {
+                    engine.debounce()
+                };
+                self.assist.due_at =
+                    (spot.is_some() && self.assist.suggestion.is_none()).then(|| now + pause);
             }
         }
         if let Some(spot) = spot
@@ -138,6 +173,101 @@ impl EditorState {
         {
             self.assist.due_at = None;
             self.request_assist(spot);
+        }
+        self.warm_assist_at_rest(now);
+    }
+
+    /// Sends the server the code where the cursor rests outside insert mode,
+    /// once it has rested a moment, so the first suggestion there comes fast.
+    fn warm_assist_at_rest(&mut self, now: Instant) {
+        let rest = self.assist_rest();
+        if rest != self.assist.rest {
+            self.assist.rest = rest;
+            self.assist.warm_at = rest
+                .filter(|rest| Some(*rest) != self.assist.warmed)
+                .map(|_| now + WARM_DELAY);
+        }
+        let Some(rest) = rest else {
+            return;
+        };
+        if self.assist.warm_at.is_none_or(|warm_at| now < warm_at) {
+            return;
+        }
+        self.assist.warm_at = None;
+        let Some(version) = self
+            .views
+            .get(&rest.buffer)
+            .map(|view| view.analysis_version())
+        else {
+            return;
+        };
+        let snapshot = self.assist_snapshot(rest.buffer, version, self.active_cursor_pos());
+        let Some(engine) = self.assist.engine.as_mut() else {
+            return;
+        };
+        match engine.warm(&snapshot) {
+            RequestOutcome::Sent => self.assist.warmed = Some(rest),
+            RequestOutcome::Skipped(SkipReason::Busy) => {
+                self.assist.warm_at = Some(now + WARM_DELAY);
+            }
+            _ => {}
+        }
+    }
+
+    /// The region the cursor is in, in a file outside insert mode.
+    fn assist_rest(&self) -> Option<Rest> {
+        if self.mode == EditorMode::Insert || self.has_active_snippet() {
+            return None;
+        }
+        let buffer = self.session.active_id();
+        if self.session.meta(buffer)?.kind != BufferKind::File
+            || self
+                .session
+                .buffer_load_status(buffer)
+                .is_some_and(|status| status.phase == BufferLoadPhase::Loading)
+        {
+            return None;
+        }
+        Some(Rest {
+            buffer,
+            region: self.active_cursor_pos().line / WARM_REGION_LINES,
+        })
+    }
+
+    /// Asks ahead for the suggestion after the one showing, so it is ready
+    /// the moment this one is accepted.
+    fn prefetch_assist(&mut self) {
+        let Some(suggestion) = self.assist.suggestion.as_ref() else {
+            return;
+        };
+        let active = self.session.active_id();
+        if suggestion.buffer_key != active.get() || self.has_active_snippet() {
+            return;
+        }
+        let (version, anchor, text) = (
+            suggestion.version,
+            suggestion.anchor,
+            suggestion.text().to_string(),
+        );
+        let mut snapshot = self.assist_snapshot(active, version, anchor);
+        snapshot.cursor = snapshot.buffer.insert(anchor, &text);
+        if let Some(engine) = self.assist.engine.as_mut() {
+            engine.prefetch(&snapshot);
+        }
+    }
+
+    /// The active buffer as a request sees it.
+    fn assist_snapshot(&self, buffer: BufferId, version: u64, cursor: Pos) -> Snapshot {
+        Snapshot {
+            buffer_key: buffer.get(),
+            version,
+            path: self
+                .session
+                .meta(buffer)
+                .and_then(|meta| meta.path.as_deref())
+                .map(|path| self.assist_path(path)),
+            buffer: self.session.active_buffer().clone(),
+            cursor,
         }
     }
 
@@ -150,7 +280,10 @@ impl EditorState {
         } else {
             None
         };
-        [self.assist.due_at, poll].into_iter().flatten().min()
+        [self.assist.due_at, self.assist.warm_at, poll]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     fn request_assist(&mut self, spot: Spot) {
@@ -158,23 +291,14 @@ impl EditorState {
         if self.has_active_snippet() || spot.buffer != self.session.active_id() {
             return;
         }
-        let snapshot = Snapshot {
-            buffer_key: spot.buffer.get(),
-            version: spot.version,
-            path: self
-                .session
-                .meta(spot.buffer)
-                .and_then(|meta| meta.path.as_deref())
-                .map(|path| self.assist_path(path)),
-            buffer: self.session.active_buffer().clone(),
-            cursor: spot.cursor,
-        };
+        let snapshot = self.assist_snapshot(spot.buffer, spot.version, spot.cursor);
         let Some(engine) = self.assist.engine.as_mut() else {
             return;
         };
         if let RequestOutcome::Cached(suggestion) = engine.request(&snapshot) {
             self.assist.suggestion = Some(suggestion);
             self.request_redraw();
+            self.prefetch_assist();
         }
     }
 
@@ -315,6 +439,7 @@ impl EditorState {
         };
         if suggestion.is_empty() {
             self.assist.suggestion = None;
+            self.assist.ask_now = true;
         }
         if text.is_empty() {
             return false;
@@ -655,12 +780,17 @@ mod tests {
     }
 
     fn editor(text: &str, model: &FakeModel) -> EditorState {
+        editor_with_pause(text, model, 0)
+    }
+
+    /// An editor that waits `debounce_ms` for typing to pause before asking.
+    fn editor_with_pause(text: &str, model: &FakeModel, debounce_ms: u64) -> EditorState {
         let mut state = EditorState::new(EditorSession::open_initial_unnamed().unwrap());
         *state.session.active_buffer_mut() = TextBuffer::from_text(text);
         let mut engine = Assist::new(AssistConfig {
             enabled: true,
             managed: false,
-            debounce_ms: 0,
+            debounce_ms,
             ..AssistConfig::default()
         })
         .unwrap();
@@ -685,6 +815,11 @@ mod tests {
             assert!(Instant::now() < deadline, "the model never answered");
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    fn move_cursor(state: &mut EditorState, to: Pos) {
+        let id = state.session.active_id();
+        state.views.entry(id).or_default().cursor.cursor = to;
     }
 
     fn ghost(state: &EditorState) -> Option<String> {
@@ -728,6 +863,58 @@ mod tests {
     }
 
     #[test]
+    fn the_next_suggestion_is_asked_ahead_and_shows_right_after_tab() {
+        let model = FakeModel::new(&["42;", " // done"]);
+        // Pauses for typing would fail this test: only Tab may skip them.
+        let mut state = editor_with_pause("let x = \n", &model, 60_000);
+        press(
+            &mut state,
+            InputAction::EnterInsert(crate::input::InsertKind::AppendLineEnd),
+        );
+        state.update_assist(Instant::now());
+        state.assist.due_at = Some(Instant::now());
+        settle(&mut state);
+        assert_eq!(ghost(&state).as_deref(), Some("42;"));
+        assert_eq!(model.requests(), 2, "the suggestion after it was asked for");
+        let ahead = model.seen.lock().unwrap()[1].clone();
+        assert_eq!(ahead.context.prompt, "let x = 42;");
+
+        press(&mut state, InputAction::SnippetNext);
+        state.update_assist(Instant::now());
+        assert_eq!(ghost(&state).as_deref(), Some(" // done"));
+        settle(&mut state);
+        assert_eq!(model.requests(), 3, "and the one after that");
+    }
+
+    #[test]
+    fn resting_outside_insert_mode_warms_the_server_up_once_per_region() {
+        let model = FakeModel::new(&[]);
+        let text: String = (0..200).map(|n| format!("let v{n} = {n};\n")).collect();
+        let mut state = editor(&text, &model);
+        let start = Instant::now();
+        state.update_assist(start);
+        assert_eq!(model.requests(), 0, "not before the cursor rests");
+        state.update_assist(start + WARM_DELAY);
+        settle(&mut state);
+        assert_eq!(model.requests(), 1);
+        assert_eq!(model.seen.lock().unwrap()[0].n_predict, 0);
+
+        // Nearby moves need nothing more; a jump does.
+        let later = Instant::now();
+        move_cursor(&mut state, Pos::new(10, 0));
+        state.update_assist(later);
+        state.update_assist(later + WARM_DELAY);
+        settle(&mut state);
+        assert_eq!(model.requests(), 1);
+        move_cursor(&mut state, Pos::new(150, 0));
+        let later = Instant::now();
+        state.update_assist(later);
+        state.update_assist(later + WARM_DELAY);
+        settle(&mut state);
+        assert_eq!(model.requests(), 2);
+    }
+
+    #[test]
     fn typing_the_suggestion_keeps_it_and_anything_else_drops_it() {
         let model = FakeModel::new(&["42;"]);
         let mut state = editor("let x = \n", &model);
@@ -741,7 +928,7 @@ mod tests {
         assert_eq!(ghost(&state).as_deref(), Some("2;"));
         settle(&mut state);
         assert_eq!(ghost(&state).as_deref(), Some("2;"), "no new request");
-        assert_eq!(model.requests(), 1);
+        assert_eq!(model.requests(), 2, "the suggestion and the one after it");
 
         press(&mut state, InputAction::InsertChar('x'));
         assert_eq!(ghost(&state), None);
@@ -887,7 +1074,7 @@ mod tests {
         assert_eq!(line(&state, 3), "    a + b");
         assert_eq!(line(&state, 4), "}");
         assert!(!state.has_assist_suggestion());
-        assert_eq!(model.requests(), 1);
+        assert_eq!(model.requests(), 2, "the suggestion and the one after it");
     }
 
     #[test]
@@ -1037,7 +1224,8 @@ mod tests {
 
     #[test]
     fn multiline_can_be_switched_off_and_on() {
-        let model = FakeModel::new(&[THREE_LINES, THREE_LINES]);
+        // Each suggestion is followed by a request for the one after it.
+        let model = FakeModel::new(&[THREE_LINES, "", THREE_LINES]);
         let mut state = insert_in_block(&model);
         assert_eq!(state.assist_ghost_rows(), 2);
 
@@ -1046,13 +1234,13 @@ mod tests {
         settle(&mut state);
         assert_eq!(ghost(&state).as_deref(), Some("let a = 1;"));
         assert_eq!(state.assist_ghost_rows(), 0);
-        assert_eq!(model.requests(), 2);
+        assert_eq!(model.requests(), 4);
 
         state.command_assist("multiline");
         assert!(state.assist.engine.as_ref().unwrap().is_multiline());
         settle(&mut state);
         assert_eq!(state.assist_ghost_rows(), 2, "served from the cache");
-        assert_eq!(model.requests(), 2);
+        assert_eq!(model.requests(), 4);
     }
 
     #[test]
@@ -1079,7 +1267,7 @@ mod tests {
             Some("42;"),
             "served from the cache"
         );
-        assert_eq!(model.requests(), 1);
+        assert_eq!(model.requests(), 2, "the suggestion and the one after it");
     }
 
     #[test]

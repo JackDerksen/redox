@@ -439,6 +439,11 @@ either limit ends at its last whole line. Set `multiline = false` to keep every
 suggestion on the cursor line, or use `:assist multiline` to switch for the
 current session.
 
+While a suggestion shows, Redox asks for the one after it, so after `Tab` the
+next suggestion usually appears at once. When the cursor rests outside insert
+mode in a file it hasn't sent lately, Redox sends the code there for the server
+to cache, so the first suggestion after you start typing comes faster.
+
 Context comes from the current file around the cursor and from chunks of files
 you recently switched away from. `exclude` lists files that are never read for
 context or completed. A pattern without a `/` matches the file name; others
