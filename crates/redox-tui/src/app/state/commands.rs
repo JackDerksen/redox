@@ -305,9 +305,12 @@ const COMMANDS: &[CommandDefinition] = &[
     CommandDefinition {
         names: &["assist multiline"],
         editor_context: |_, _| false,
-        run: |state, argument| {
-            state.command_assist(format!("multiline {argument}").trim_end());
-        },
+        run: |state, _| state.command_assist("multiline"),
+    },
+    CommandDefinition {
+        names: &["assist model"],
+        editor_context: |_, _| false,
+        run: |state, _| state.command_assist("model"),
     },
     CommandDefinition {
         names: &["macros"],
@@ -574,6 +577,11 @@ impl EditorState {
         self.configured_command_completions = names
             .into_iter()
             .map(|name| format!("colorscheme {name}"))
+            .chain(
+                redox_assist::MODELS
+                    .iter()
+                    .map(|spec| format!("assist model {}", spec.id)),
+            )
             .chain(self.input.configured_commands().map(str::to_owned))
             .filter(|candidate| {
                 candidate != calculator::CONVERT_COMMAND

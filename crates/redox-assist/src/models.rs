@@ -1,8 +1,11 @@
 //! The built-in model choices.
 //!
 //! Each entry names a GGUF on Hugging Face that `llama-server -hf` downloads on
-//! first use and caches. Both are Qwen models, whose FIM tokens llama-server's
-//! `/infill` endpoint understands.
+//! first use and caches. All are Qwen models, whose FIM tokens llama-server's
+//! `/infill` endpoint understands. The 1.5B and 7B entries are the GGUFs
+//! llama-server's own `--fim-qwen-*-default` presets use.
+
+use std::path::{Path, PathBuf};
 
 use crate::fim::FimTemplate;
 
@@ -11,7 +14,9 @@ use crate::fim::FimTemplate;
 pub enum ModelTier {
     /// Small and fast. Suggestions keep up with typing.
     Default,
-    /// Better suggestions for more memory and latency.
+    /// Better suggestions, slower to arrive, on a laptop with 16 GB.
+    Balanced,
+    /// The best suggestions here, for a machine with 32 GB or more.
     Heavy,
 }
 
@@ -44,6 +49,83 @@ impl ModelSpec {
     pub fn hf_arg(&self) -> String {
         format!("{}:{}", self.hf_repo, self.quant)
     }
+
+    /// Whether llama-server has already downloaded this model, so starting it
+    /// needs no download. Looks where llama-server keeps `-hf` downloads: the
+    /// Hugging Face cache, and llama.cpp's own cache from older versions.
+    pub fn is_downloaded(&self) -> bool {
+        self.is_downloaded_in(&hub_caches(), &llama_caches())
+    }
+
+    fn is_downloaded_in(&self, hub_caches: &[PathBuf], llama_caches: &[PathBuf]) -> bool {
+        let quant = self.quant.to_ascii_lowercase();
+        let is_weights = |name: &str| {
+            let name = name.to_ascii_lowercase();
+            name.ends_with(".gguf") && name.contains(&quant)
+        };
+        let repo_dir = format!("models--{}", self.hf_repo.replace('/', "--"));
+        let in_hub = hub_caches.iter().any(|cache| {
+            subdirectories(&cache.join(&repo_dir).join("snapshots"))
+                .iter()
+                .any(|snapshot| file_names(snapshot).iter().any(|name| is_weights(name)))
+        });
+        // Older llama.cpp names a download `org_repo_file.gguf`.
+        let flat_prefix = format!("{}_", self.hf_repo.replace('/', "_"));
+        in_hub
+            || llama_caches.iter().any(|cache| {
+                file_names(cache)
+                    .iter()
+                    .any(|name| name.starts_with(&flat_prefix) && is_weights(name))
+            })
+    }
+}
+
+fn hub_caches() -> Vec<PathBuf> {
+    let var = |name| std::env::var_os(name).filter(|value| !value.is_empty());
+    let mut caches = Vec::new();
+    if let Some(cache) = var("HF_HUB_CACHE") {
+        caches.push(PathBuf::from(cache));
+    }
+    if let Some(home) = var("HF_HOME") {
+        caches.push(PathBuf::from(home).join("hub"));
+    }
+    if let Some(home) = var("HOME") {
+        caches.push(PathBuf::from(home).join(".cache/huggingface/hub"));
+    }
+    caches
+}
+
+fn llama_caches() -> Vec<PathBuf> {
+    let var = |name| std::env::var_os(name).filter(|value| !value.is_empty());
+    let mut caches = Vec::new();
+    if let Some(cache) = var("LLAMA_CACHE") {
+        caches.push(PathBuf::from(cache));
+    }
+    if let Some(home) = var("HOME") {
+        let home = PathBuf::from(home);
+        caches.push(home.join("Library/Caches/llama.cpp"));
+        caches.push(home.join(".cache/llama.cpp"));
+    }
+    caches
+}
+
+fn subdirectories(dir: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect()
+}
+
+fn file_names(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .collect()
 }
 
 /// The model used when config doesn't name one.
@@ -62,6 +144,18 @@ pub const MODELS: &[ModelSpec] = &[
         template: FimTemplate::Qwen,
         ctx_size: 16_384,
         summary: "Small and fast; the default.",
+    },
+    ModelSpec {
+        id: "qwen2.5-coder-7b",
+        name: "Qwen2.5-Coder 7B",
+        tier: ModelTier::Balanced,
+        hf_repo: "ggml-org/Qwen2.5-Coder-7B-Q8_0-GGUF",
+        quant: "Q8_0",
+        size_gb: 8.1,
+        license: "Apache-2.0",
+        template: FimTemplate::Qwen,
+        ctx_size: 16_384,
+        summary: "Better suggestions for about 9 GB of memory, but each takes several times as long as the default's.",
     },
     ModelSpec {
         id: "qwen3-coder-30b-a3b",
@@ -103,13 +197,53 @@ mod tests {
     }
 
     #[test]
-    fn there_is_one_heavy_model() {
-        let heavy: Vec<_> = MODELS
-            .iter()
-            .filter(|spec| spec.tier == ModelTier::Heavy)
-            .collect();
-        assert_eq!(heavy.len(), 1);
-        assert_eq!(heavy[0].id, "qwen3-coder-30b-a3b");
+    fn there_is_one_model_per_tier_from_light_to_heavy() {
+        let tiers: Vec<_> = MODELS.iter().map(|spec| spec.tier).collect();
+        assert_eq!(
+            tiers,
+            [ModelTier::Default, ModelTier::Balanced, ModelTier::Heavy]
+        );
+        assert_eq!(MODELS[2].id, "qwen3-coder-30b-a3b");
+    }
+
+    #[test]
+    fn finds_downloads_in_either_cache_layout() {
+        let root = std::env::temp_dir().join(format!(
+            "redox-assist-models-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let hub = root.join("hub");
+        let legacy = root.join("llama.cpp");
+        let spec = model(DEFAULT_MODEL).unwrap();
+        let heavy = model("qwen3-coder-30b-a3b").unwrap();
+        assert!(!spec.is_downloaded_in(std::slice::from_ref(&hub), std::slice::from_ref(&legacy)));
+
+        let snapshot = hub
+            .join("models--ggml-org--Qwen2.5-Coder-1.5B-Q8_0-GGUF")
+            .join("snapshots")
+            .join("abc123");
+        std::fs::create_dir_all(&snapshot).unwrap();
+        std::fs::write(snapshot.join("qwen2.5-coder-1.5b-q8_0.gguf"), "").unwrap();
+        assert!(spec.is_downloaded_in(std::slice::from_ref(&hub), &[]));
+
+        // Another quant of the same repo is not this model.
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(
+            legacy.join(
+                "unsloth_Qwen3-Coder-30B-A3B-Instruct-GGUF_Qwen3-Coder-30B-A3B-Instruct-Q8_0.gguf",
+            ),
+            "",
+        )
+        .unwrap();
+        assert!(!heavy.is_downloaded_in(&[], std::slice::from_ref(&legacy)));
+        std::fs::write(
+            legacy.join("unsloth_Qwen3-Coder-30B-A3B-Instruct-GGUF_Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf"),
+            "",
+        )
+        .unwrap();
+        assert!(heavy.is_downloaded_in(&[], &[legacy]));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

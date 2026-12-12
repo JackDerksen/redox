@@ -123,6 +123,7 @@ line.
 | `:assist` / `:assist status` | Show whether inline suggestions are on, the model, and how long the last suggestion took. |
 | `:assist on` / `:assist off` / `:assist toggle` | Turn inline suggestions on or off for this session, starting or stopping the model server. |
 | `:assist restart` | Restart the model server, for example after it exits. |
+| `:assist model` / `:assist model <id>` | List the models with their sizes and whether each is downloaded, or switch to one for this session. |
 | `:assist multiline` / `:assist multiline on` / `:assist multiline off` | Switch between suggestions of several lines and of one line, for this session. |
 
 Command and subcommand completions appear as ghost text at the end of the input,

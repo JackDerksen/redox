@@ -41,4 +41,6 @@ pub enum AssistError {
     },
     #[error("unknown model `{0}`; choose one of: {1}")]
     UnknownModel(String, String),
+    #[error("Redox doesn't run this server (assist.managed is false), so choose its model there")]
+    Unmanaged,
 }

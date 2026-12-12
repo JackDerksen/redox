@@ -250,6 +250,35 @@ impl Assist {
         self.config.enabled
     }
 
+    /// Switches to another model: a built-in id, or a Hugging Face
+    /// `repo:quant`. The running server stops first, since two models never
+    /// share memory, and the new one starts when suggestions are on. Its first
+    /// start downloads it.
+    pub fn set_model(&mut self, model: &str) -> Result<(), AssistError> {
+        if !self.config.managed {
+            return Err(AssistError::Unmanaged);
+        }
+        let config = AssistConfig {
+            model: model.to_string(),
+            model_path: None,
+            template: None,
+            ..self.config.clone()
+        };
+        config.validate()?;
+        self.stop();
+        self.model = models::model(&config.model);
+        self.template = self.model.map_or(FimTemplate::Qwen, |spec| spec.template);
+        self.config = config;
+        // Answers from the old model would come back from the cache.
+        self.cache = SuggestionCache::new(CACHE_ENTRIES);
+        self.failure = None;
+        if self.config.enabled {
+            self.start()
+        } else {
+            Ok(())
+        }
+    }
+
     /// Switches between suggestions of several lines and of one. An answer
     /// still on its way was asked for under the old setting, so it is dropped.
     pub fn set_multiline(&mut self, multiline: bool) {
@@ -761,6 +790,32 @@ mod tests {
         assert!(!assist.is_enabled());
         assert!(assist.set_enabled(true).is_err());
         assert!(assist.is_enabled());
+    }
+
+    #[test]
+    fn switching_models_checks_the_choice_and_drops_a_custom_file() {
+        // This engine talks to a server Redox doesn't run.
+        let (mut assist, _) = started(Vec::new());
+        assert!(matches!(
+            assist.set_model("qwen2.5-coder-7b"),
+            Err(AssistError::Unmanaged)
+        ));
+
+        let mut managed = Assist::new(AssistConfig {
+            managed: true,
+            enabled: false,
+            model_path: Some(PathBuf::from("/models/custom.gguf")),
+            ..config()
+        })
+        .unwrap();
+        assert!(matches!(
+            managed.set_model("not-a-model"),
+            Err(AssistError::UnknownModel(..))
+        ));
+        managed.set_model("qwen2.5-coder-7b").unwrap();
+        assert_eq!(managed.model().unwrap().id, "qwen2.5-coder-7b");
+        assert_eq!(managed.config().model_path, None);
+        assert_eq!(managed.status(), AssistStatus::Off);
     }
 
     #[test]

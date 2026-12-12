@@ -386,6 +386,23 @@ impl EditorState {
                     engine.set_enabled(true)
                 }
             }
+            "model" => {
+                self.command_assist_models();
+                return;
+            }
+            _ if argument.starts_with("model ") => {
+                let id = argument["model ".len()..].trim();
+                let result = engine.set_model(id);
+                self.assist.suggestion = None;
+                self.assist.seen = None;
+                self.assist.due_at = None;
+                self.request_redraw();
+                match result {
+                    Ok(()) => self.command_assist_model_switched(),
+                    Err(error) => self.set_status_error(format!("inline suggestions: {error}")),
+                }
+                return;
+            }
             "multiline" | "multiline toggle" => {
                 engine.set_multiline(!engine.config().multiline);
                 Ok(())
@@ -403,7 +420,9 @@ impl EditorState {
                 return;
             }
             _ => {
-                self.set_status("usage: assist [on|off|toggle|restart|status|multiline [on|off]]");
+                self.set_status(
+                    "usage: assist [on|off|toggle|restart|status|model [id]|multiline [on|off]]",
+                );
                 return;
             }
         };
@@ -415,6 +434,84 @@ impl EditorState {
             Ok(()) => self.command_assist_status(),
             Err(error) => self.set_status_error(format!("inline suggestions: {error}")),
         }
+    }
+
+    /// Lists the models to choose from, marking the one in use.
+    fn command_assist_models(&mut self) {
+        let Some(engine) = self.assist.engine.as_ref() else {
+            return;
+        };
+        let config = engine.config();
+        let active = (config.model_path.is_none())
+            .then(|| engine.model().map(|spec| spec.id))
+            .flatten();
+        let mut lines = vec![(
+            format!("Models; {} switches", status_key(":assist model <id>")),
+            StatusMessageStyle::Normal,
+        )];
+        if active.is_none() {
+            let custom = config
+                .model_path
+                .as_ref()
+                .map_or_else(|| config.model.clone(), |path| path.display().to_string());
+            lines.push((format!("● {custom}"), StatusMessageStyle::Normal));
+        }
+        for spec in redox_assist::MODELS {
+            let marker = if active == Some(spec.id) { "●" } else { " " };
+            let download = if spec.is_downloaded() {
+                "downloaded".to_string()
+            } else {
+                format!("{:.1} GB download", spec.size_gb)
+            };
+            lines.push((
+                format!("{marker} {}", spec.name),
+                StatusMessageStyle::Normal,
+            ));
+            lines.push((
+                format!("  {} · {download}", spec.id),
+                StatusMessageStyle::Dim,
+            ));
+            lines.push((format!("  {}", spec.summary), StatusMessageStyle::Dim));
+        }
+        self.set_status_lines(lines);
+    }
+
+    fn command_assist_model_switched(&mut self) {
+        let Some(engine) = self.assist.engine.as_ref() else {
+            return;
+        };
+        let (name, id, download) = match engine.model() {
+            Some(spec) => (
+                spec.name.to_string(),
+                spec.id.to_string(),
+                (!spec.is_downloaded()).then_some(spec.size_gb),
+            ),
+            None => (
+                engine.config().model.clone(),
+                engine.config().model.clone(),
+                None,
+            ),
+        };
+        let state = if !engine.is_enabled() {
+            format!(
+                "used once suggestions are on ({})",
+                status_key(":assist on")
+            )
+        } else if let Some(size) = download {
+            format!("downloading {size:.1} GB, then loading")
+        } else {
+            "loading".to_string()
+        };
+        self.set_status_lines(vec![
+            (
+                format!("Inline suggestions: {name}, {state}"),
+                StatusMessageStyle::Normal,
+            ),
+            (
+                format!("For this session; set model = \"{id}\" under [assist] to keep it"),
+                StatusMessageStyle::Dim,
+            ),
+        ]);
     }
 
     fn command_assist_status(&mut self) {
@@ -893,6 +990,49 @@ mod tests {
             },
         );
         assert_eq!(state.active_cursor_pos().line, 3);
+    }
+
+    fn run_command(state: &mut EditorState, command: &str) {
+        state.mode = EditorMode::Command;
+        state.command_line = command.to_string();
+        state.apply_input(InputAction::CommandEnter, 80, 24);
+    }
+
+    fn status_text(state: &EditorState) -> String {
+        state.status_msg.clone().unwrap_or_default()
+    }
+
+    #[test]
+    fn assist_commands_reach_their_subcommands() {
+        let model = FakeModel::new(&[]);
+        let mut state = editor(BLOCK, &model);
+        run_command(&mut state, "assist multiline");
+        assert!(!state.assist.engine.as_ref().unwrap().is_multiline());
+        run_command(&mut state, "assist multiline on");
+        assert!(state.assist.engine.as_ref().unwrap().is_multiline());
+
+        run_command(&mut state, "assist model");
+        let listing = status_text(&state);
+        for spec in redox_assist::MODELS {
+            assert!(listing.contains(spec.name), "{listing}");
+            assert!(listing.contains(spec.id), "{listing}");
+        }
+        assert!(listing.contains("● Qwen2.5-Coder 1.5B"), "{listing}");
+
+        // The test model runs on a server Redox doesn't manage.
+        run_command(&mut state, "assist model qwen2.5-coder-7b");
+        assert!(status_text(&state).contains("assist.managed is false"));
+        assert_eq!(
+            state.assist.engine.as_ref().unwrap().model().unwrap().id,
+            "qwen2.5-coder-1.5b"
+        );
+
+        state.configure_command_completions(std::iter::empty());
+        assert!(
+            state
+                .configured_command_completions
+                .contains(&"assist model qwen2.5-coder-7b".to_string())
+        );
     }
 
     #[test]

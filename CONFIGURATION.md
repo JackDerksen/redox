@@ -375,7 +375,12 @@ a failure and where the server's log is.
 | `model` | Download | Notes |
 | --- | --- | --- |
 | `qwen2.5-coder-1.5b` | 1.6 GB | The default. Fast on any recent machine. |
+| `qwen2.5-coder-7b` | 8.1 GB | Better suggestions for about 9 GB of free memory. Each token takes several times as long as with the default, so multi-line suggestions arrive slowly. |
 | `qwen3-coder-30b-a3b` | 18.6 GB | Better suggestions. It needs about 21 GB of free memory, so use it on a machine with 32 GB or more. Each token uses only 3B of its parameters, so it stays quick on Apple Silicon. |
+
+`:assist model` lists these with their sizes and whether each is downloaded, and
+`:assist model <id>` switches to one for the current session, downloading it
+first if needed. Set `model` to keep the choice.
 
 Other models work too. Set `model` to a Hugging Face `repo:quant` such as
 `"ggml-org/Qwen2.5-Coder-7B-Q8_0-GGUF:Q8_0"`, or set `model_path` to a local
@@ -456,8 +461,8 @@ Redox starts its server with a random API key, so web pages open in your browser
 cannot reach it through localhost. It sends no key to a server you run
 yourself, so start that one without `--api-key`.
 
-`:assist on`, `:assist off`, `:assist toggle` and `:assist multiline` change
-suggestions for the current session only. `:config reload` restarts the server only when `[assist]`
+`:assist on`, `:assist off`, `:assist toggle`, `:assist model` and
+`:assist multiline` change suggestions for the current session only. `:config reload` restarts the server only when `[assist]`
 has changed.
 
 ## Which-key
