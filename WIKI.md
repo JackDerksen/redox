@@ -474,7 +474,10 @@ memory needs, and options.
 On an empty line a suggestion may run to several lines. They show under the
 cursor and push the code below down until you accept or dismiss them.
 `:assist multiline off` keeps suggestions to one line.
-Suggestions stay hidden while the completion popup is open; `ctrl+e` closes it.
+While the completion popup is open, its preview carries on past the selected
+completion with what the model would write next, and changes as you move
+through the list. Accepting the completion shows the rest as a suggestion.
+`ctrl+e` closes the popup.
 
 On leaving insert mode, Redox looks over the line you edited, and after
 `Enter` in the diagnostics list, the line you jumped to. If it finds a spacing

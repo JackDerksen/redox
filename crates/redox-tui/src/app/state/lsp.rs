@@ -498,10 +498,65 @@ impl EditorState {
             .next()
             .unwrap_or_default()
             .to_string();
-        (!preview.is_empty()).then_some(CompletionPreview {
-            text: preview,
-            suffix,
+        (!preview.is_empty()).then(|| {
+            self.extend_completion_preview(CompletionPreview {
+                text: preview,
+                suffix,
+            })
         })
+    }
+
+    /// Names the selected completion and where it was offered, so the
+    /// inline suggestion can tell when the selection changes without working
+    /// out what accepting it would do.
+    pub(super) fn selected_completion_key(&self) -> Option<u64> {
+        use std::hash::{Hash, Hasher};
+        let state = self.visible_completion_state()?;
+        let item = state.items.get(state.selected)?;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        state.context.analysis_version.hash(&mut hasher);
+        (state.context.cursor.line, state.context.cursor.col).hash(&mut hasher);
+        (state.requested_at.line, state.requested_at.col).hash(&mut hasher);
+        (&item.label, &item.insert_text).hash(&mut hasher);
+        item.text_edit
+            .as_ref()
+            .map(|edit| &edit.new_text)
+            .hash(&mut hasher);
+        Some(hasher.finish())
+    }
+
+    /// The buffer as accepting the selected completion would leave it, and
+    /// the cursor in it, for the inline suggestion to look past the
+    /// completion. Extra edits such as imports are left out. `None` when the
+    /// completion would start a snippet, which keeps Tab.
+    pub(super) fn selected_completion_result(&self) -> Option<(redox_core::TextBuffer, Pos)> {
+        if self.has_active_snippet() {
+            return None;
+        }
+        let state = self.visible_completion_state()?;
+        let item = state.items.get(state.selected)?;
+        let buffer = self.session.active_buffer();
+        let edit = completion_edit_for_buffer(item, buffer, state.requested_at)?;
+        let expansion = completion_snippet_expansion(item, &edit.insert);
+        if expansion.as_ref().is_some_and(|expansion| {
+            expansion
+                .placeholders
+                .iter()
+                .any(|placeholder| placeholder.tabstop != 0)
+        }) {
+            return None;
+        }
+        let insert = expansion
+            .as_ref()
+            .map_or(edit.insert.as_str(), |expansion| expansion.text.as_str());
+        let mut after = buffer.clone();
+        after.delete_range(edit.start, edit.end);
+        let end = after.insert(edit.start, insert);
+        let cursor = match expansion.and_then(|expansion| expansion.cursor_offset) {
+            Some(offset) => after.char_to_pos(after.pos_to_char(edit.start) + offset),
+            None => end,
+        };
+        Some((after, cursor))
     }
 
     pub fn symbol_info_popup(&mut self, term_w: u16) -> Option<SymbolInfoPopup<'_>> {
@@ -1934,6 +1989,33 @@ impl EditorState {
             .map(|entry| entry.message)
     }
 
+    /// Opens the completion popup at the cursor with plain-text `items`.
+    #[cfg(test)]
+    pub(crate) fn open_test_completion(&mut self, items: &[&str]) {
+        self.lsp.completion = Some(CompletionState {
+            context: self.lsp_request_context(),
+            selected: 0,
+            requested_at: self.active_cursor_pos(),
+            items: items
+                .iter()
+                .map(|label| CompletionCandidate {
+                    label: label.to_string(),
+                    detail: None,
+                    label_detail: None,
+                    label_description: None,
+                    documentation: None,
+                    kind: Some("variable".to_string()),
+                    filter_text: None,
+                    sort_text: None,
+                    insert_text: label.to_string(),
+                    insert_text_format: InsertTextFormat::PlainText,
+                    text_edit: None,
+                    additional_text_edits: Vec::new(),
+                })
+                .collect(),
+        });
+    }
+
     /// Stores an error on `line` of the active buffer, which needs a path.
     #[cfg(test)]
     pub(crate) fn insert_test_diagnostic(&mut self, line: usize, message: &str) {
@@ -3038,6 +3120,7 @@ impl EditorState {
         self.invalidate_active_render_caches();
         let _ = self.record_active_undo_if_changed(before);
         let _ = self.session.recompute_active_dirty();
+        self.adopt_assist_lookahead();
         true
     }
 

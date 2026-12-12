@@ -30,6 +30,10 @@ const REVIEW_SCAN_LINES: usize = 20_000;
 /// only after a jump, or in another file, keeps the model mostly idle.
 const WARM_REGION_LINES: usize = 64;
 
+/// Marks the versions of requests that look past the selected completion,
+/// so their answers are told apart from those for the buffer as it is.
+const LOOKAHEAD_VERSIONS: u64 = 1 << 63;
+
 #[derive(Debug, Default)]
 pub(super) struct AssistState {
     engine: Option<Assist>,
@@ -60,6 +64,49 @@ pub(super) struct AssistState {
     fix_asked: bool,
     /// The buffer as insert mode found it, to see which lines were edited.
     insert_start: Option<(BufferId, TextBuffer)>,
+    /// While the completion popup is open, the suggestion past the selected
+    /// completion.
+    lookahead: Option<Lookahead>,
+}
+
+/// A suggestion for the buffer as accepting the selected completion would
+/// leave it. The popup shows it after the completion, and accepting the
+/// completion makes it the suggestion.
+#[derive(Debug)]
+struct Lookahead {
+    /// Names the completion and where it was offered; also the version its
+    /// request carries.
+    version: u64,
+    /// Where accepting the completion leaves things, unless it would start
+    /// a snippet.
+    target: Option<LookaheadTarget>,
+    /// When to ask, once the selection rests.
+    due_at: Option<Instant>,
+    suggestion: Option<Suggestion>,
+}
+
+impl Lookahead {
+    /// Keeps `suggestion`, unless it only carries on the completion's word,
+    /// as though the completion were half typed: `name` becoming
+    /// `names[0]`. A completion is a whole word.
+    fn offer(&mut self, suggestion: Suggestion) {
+        let runs_on = self.target.as_ref().is_some_and(|target| target.ends_word)
+            && suggestion
+                .text()
+                .starts_with(|c: char| c.is_alphanumeric() || c == '_');
+        if !runs_on {
+            self.suggestion = Some(suggestion);
+        }
+    }
+}
+
+#[derive(Debug)]
+struct LookaheadTarget {
+    snapshot: Snapshot,
+    /// The cursor line after accepting.
+    line: String,
+    /// Whether the completion leaves the cursor just after a word.
+    ends_word: bool,
 }
 
 /// A fix, which characters of its old and new lines differ, and what it
@@ -161,9 +208,19 @@ impl EditorState {
             self.assist.fix_asked = false;
         }
         if let Some(suggestion) = polled {
-            self.assist.suggestion = Some(suggestion);
-            self.request_redraw();
-            self.prefetch_assist();
+            if let Some(lookahead) = self
+                .assist
+                .lookahead
+                .as_mut()
+                .filter(|lookahead| lookahead.version == suggestion.version)
+            {
+                lookahead.offer(suggestion);
+                self.request_redraw();
+            } else if suggestion.version & LOOKAHEAD_VERSIONS == 0 {
+                self.assist.suggestion = Some(suggestion);
+                self.request_redraw();
+                self.prefetch_assist();
+            }
         }
         if fix_answered && fix.is_none() {
             self.set_status("inline suggestions: no fix found here");
@@ -201,6 +258,13 @@ impl EditorState {
             self.assist.seen = None;
             self.assist.rest = None;
             self.assist.warmed = None;
+            self.assist.lookahead = None;
+        }
+        if self.update_assist_lookahead(now) {
+            // The popup has the cursor; its lookahead stands in for the
+            // suggestion until it closes.
+            self.assist.due_at = None;
+            return;
         }
         if spot != self.assist.seen {
             self.assist.seen = spot;
@@ -223,6 +287,151 @@ impl EditorState {
             self.request_assist(spot);
         }
         self.warm_assist_at_rest(now);
+    }
+
+    /// Keeps the lookahead in step with the completion popup: a new one when
+    /// the selection changes, asked for once it rests. Returns whether the
+    /// popup is open. When it closes, the buffer as it is is asked about.
+    fn update_assist_lookahead(&mut self, now: Instant) -> bool {
+        let Some(version) = self
+            .selected_completion_key()
+            .map(|key| LOOKAHEAD_VERSIONS | (key >> 1))
+        else {
+            if self.assist.lookahead.take().is_some() {
+                self.assist.seen = None;
+                self.request_redraw();
+            }
+            return false;
+        };
+        if self
+            .assist
+            .lookahead
+            .as_ref()
+            .is_none_or(|lookahead| lookahead.version != version)
+        {
+            let target = self.lookahead_target(version);
+            let Some(engine) = self.assist.engine.as_mut() else {
+                return false;
+            };
+            engine.cancel_request();
+            let due_at = target.as_ref().map(|_| now + engine.debounce());
+            self.assist.lookahead = Some(Lookahead {
+                version,
+                target,
+                due_at,
+                suggestion: None,
+            });
+            self.request_redraw();
+        }
+        let Some(lookahead) = self.assist.lookahead.as_mut() else {
+            return true;
+        };
+        if lookahead.due_at.is_some_and(|due_at| now >= due_at) {
+            lookahead.due_at = None;
+            if let Some((engine, target)) =
+                self.assist.engine.as_mut().zip(lookahead.target.as_ref())
+                && let RequestOutcome::Cached(suggestion) = engine.request(&target.snapshot)
+            {
+                lookahead.offer(suggestion);
+                self.request_redraw();
+            }
+        }
+        true
+    }
+
+    fn lookahead_target(&self, version: u64) -> Option<LookaheadTarget> {
+        let (buffer, cursor) = self.selected_completion_result()?;
+        let active = self.session.active_id();
+        let path = self
+            .session
+            .meta(active)
+            .and_then(|meta| meta.path.as_deref())
+            .map(|path| self.assist_path(path));
+        Some(LookaheadTarget {
+            line: buffer.line_string(cursor.line),
+            ends_word: buffer
+                .char_before(cursor)
+                .is_some_and(|c| c.is_alphanumeric() || c == '_'),
+            snapshot: Snapshot {
+                buffer_key: active.get(),
+                version,
+                path,
+                buffer,
+                cursor,
+            },
+        })
+    }
+
+    /// The popup's preview of the selected completion, carried on by the
+    /// suggestion past it. Only its first line shows, and a count of the
+    /// rest: the popup covers the rows below.
+    pub(super) fn extend_completion_preview(
+        &self,
+        preview: CompletionPreview,
+    ) -> CompletionPreview {
+        let Some(lookahead) = self.assist.lookahead.as_ref() else {
+            return preview;
+        };
+        let (Some(target), Some(suggestion)) = (&lookahead.target, &lookahead.suggestion) else {
+            return preview;
+        };
+        let current = self
+            .selected_completion_key()
+            .map(|key| LOOKAHEAD_VERSIONS | (key >> 1));
+        let cursor = self.active_cursor_pos();
+        let goal = target.snapshot.cursor;
+        if current != Some(lookahead.version) || goal.line != cursor.line {
+            return preview;
+        }
+        // What the completion adds after the cursor, if it keeps what was
+        // typed before it.
+        let typed: Vec<char> = self
+            .session
+            .active_buffer()
+            .line_string(cursor.line)
+            .chars()
+            .take(cursor.col)
+            .collect();
+        let line: Vec<char> = target.line.trim_end_matches(['\r', '\n']).chars().collect();
+        if goal.col < typed.len() || !line.starts_with(&typed) {
+            return preview;
+        }
+        let mut text: String = line[typed.len()..goal.col.min(line.len())].iter().collect();
+        text.push_str(&ghost_text(suggestion.first_line()));
+        let more = suggestion.line_count() - 1;
+        if more > 0 {
+            let plural = if more == 1 { "" } else { "s" };
+            text.push_str(&format!(" … +{more} line{plural}"));
+        }
+        let rest = (goal.col + suggestion.consumed()).min(line.len());
+        CompletionPreview {
+            text,
+            suffix: line[rest..].iter().collect(),
+        }
+    }
+
+    /// After a completion is accepted, shows the suggestion asked for past
+    /// it, if the buffer came out as expected.
+    pub(super) fn adopt_assist_lookahead(&mut self) {
+        let Some(lookahead) = self.assist.lookahead.take() else {
+            return;
+        };
+        self.assist.seen = None;
+        let (Some(target), Some(mut suggestion)) = (lookahead.target, lookahead.suggestion) else {
+            return;
+        };
+        let Some(spot) = self.assist_spot() else {
+            return;
+        };
+        let line = self.session.active_buffer().line_string(spot.cursor.line);
+        if spot.cursor.col != target.snapshot.cursor.col || line != target.line {
+            return;
+        }
+        suggestion.version = spot.version;
+        suggestion.anchor = spot.cursor;
+        self.assist.suggestion = Some(suggestion);
+        self.request_redraw();
+        self.prefetch_assist();
     }
 
     /// Notes the buffer on entering insert mode, and on leaving it for normal
@@ -534,10 +743,21 @@ impl EditorState {
             None
         };
         let fix_due = self.assist.fix_due.as_ref().map(|_| now);
-        [self.assist.due_at, self.assist.warm_at, fix_due, poll]
-            .into_iter()
-            .flatten()
-            .min()
+        let lookahead_due = self
+            .assist
+            .lookahead
+            .as_ref()
+            .and_then(|lookahead| lookahead.due_at);
+        [
+            self.assist.due_at,
+            self.assist.warm_at,
+            fix_due,
+            lookahead_due,
+            poll,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     fn request_assist(&mut self, spot: Spot) {
@@ -1579,6 +1799,78 @@ mod tests {
         press(&mut state, InputAction::SnippetNext);
         assert_eq!(line(&state, 0), "func (ls *LetStatement) String() string {");
         assert_eq!(state.active_cursor_pos(), Pos::new(0, 41));
+    }
+
+    #[test]
+    fn the_suggestion_follows_the_completion_selected() {
+        let model = FakeModel::new(&[".len();", ".iter().count();"]);
+        let mut state = editor("let n = na\n", &model);
+        press(
+            &mut state,
+            InputAction::EnterInsert(crate::input::InsertKind::AppendLineEnd),
+        );
+        state.open_test_completion(&["name", "names"]);
+        settle(&mut state);
+        let preview = state.completion_preview().unwrap();
+        assert_eq!(preview.text, "me.len();");
+        assert!(
+            model.seen.lock().unwrap()[0]
+                .context
+                .prompt
+                .ends_with("let n = name"),
+            "asked about the buffer with the completion in it"
+        );
+
+        press(&mut state, InputAction::CompletionMoveNext);
+        assert_eq!(
+            state.completion_preview().unwrap().text,
+            "mes",
+            "the old suggestion is gone"
+        );
+        settle(&mut state);
+        assert_eq!(
+            state.completion_preview().unwrap().text,
+            "mes.iter().count();"
+        );
+
+        // Accepting the completion shows the suggestion without asking again.
+        press(&mut state, InputAction::CompletionAccept);
+        assert_eq!(line(&state, 0), "let n = names");
+        assert_eq!(ghost(&state).as_deref(), Some(".iter().count();"));
+        press(&mut state, InputAction::SnippetNext);
+        assert_eq!(line(&state, 0), "let n = names.iter().count();");
+    }
+
+    #[test]
+    fn a_suggestion_that_lengthens_the_completion_is_not_shown() {
+        let model = FakeModel::new(&["s[0]"]);
+        let mut state = editor("let n = na\n", &model);
+        press(
+            &mut state,
+            InputAction::EnterInsert(crate::input::InsertKind::AppendLineEnd),
+        );
+        state.open_test_completion(&["name"]);
+        settle(&mut state);
+        assert_eq!(model.requests(), 1);
+        assert_eq!(state.completion_preview().unwrap().text, "me");
+        press(&mut state, InputAction::CompletionAccept);
+        assert_eq!(ghost(&state), None);
+    }
+
+    #[test]
+    fn closing_the_popup_asks_about_the_buffer_as_it_is() {
+        let model = FakeModel::new(&[".len();", " + 1;"]);
+        let mut state = editor("let n = na\n", &model);
+        press(
+            &mut state,
+            InputAction::EnterInsert(crate::input::InsertKind::AppendLineEnd),
+        );
+        state.open_test_completion(&["name"]);
+        settle(&mut state);
+        assert_eq!(state.completion_preview().unwrap().text, "me.len();");
+        state.close_completion();
+        settle(&mut state);
+        assert_eq!(ghost(&state).as_deref(), Some(" + 1;"));
     }
 
     #[test]

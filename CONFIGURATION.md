@@ -422,13 +422,22 @@ Suggestions appear where the rest of the line is empty or starts with a space,
 a closing bracket, a quote or punctuation, so inside the parentheses of
 `fn new() -> Self {` works, but not right in front of a word or an opening
 bracket. Typing the characters a suggestion predicted keeps it on screen; typing
-anything else asks again once you pause.
+anything else asks again once you pause. When typing a bracket auto-closes it,
+the suggestion's own closing bracket takes the place of the one inserted, so
+`func (` keeps its suggestion and accepting never leaves a stray `)`.
 
 When two or more spaces come before the cursor, the model chooses the spacing
 itself. If it wants fewer, the spaces it drops show as red dots, and accepting
-deletes them along with inserting the suggestion; one undo brings them back. Suggestions are hidden while the completion popup
-is open or a snippet is active, because `Tab` and `Enter` belong to them then.
-Close the popup with `ctrl+e` to see the suggestion.
+deletes them along with inserting the suggestion; one undo brings them back.
+
+While the completion popup is open, `Tab` and `Enter` belong to it, so the
+suggestion looks past the completion selected instead: the popup's preview
+carries on with what the model would write after it, and changes as you move
+through the list. Accepting the completion shows that suggestion at once. Only
+its first line shows while the popup is open, with a count of the rest.
+Completions that start a snippet, such as functions with parameters, get no
+suggestion until the snippet ends, because `Tab` moves between its fields.
+Close the popup with `ctrl+e` to see the suggestion for the code as it is.
 
 With `multiline` on, a suggestion may span up to `max_lines` lines where nothing
 follows the cursor on its line, such as on a new line inside a function. The
@@ -436,7 +445,8 @@ extra lines show as ghost text in rows of their own under the cursor, and the
 code below moves down to make room, as it will once you accept. Lines that do
 not fit in the window are counted at the end of the last one that does. `Tab`
 inserts the whole suggestion; `ctrl+alt+right` inserts it a line at a time.
-Where text follows the cursor, a suggestion always stays on the cursor line.
+Where text follows the cursor, a suggestion stays on the cursor line, unless
+that text is only closing brackets and the suggestion closes them itself.
 
 Longer suggestions take longer to arrive: the default model writes a little
 over 100 tokens a second on an M4 Pro, and nothing shows until the answer is
