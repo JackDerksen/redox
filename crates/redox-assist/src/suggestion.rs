@@ -5,7 +5,8 @@ use std::collections::VecDeque;
 use redox_core::Pos;
 
 /// Text proposed for insertion at `anchor`, perhaps replacing a few
-/// characters just before it (see [`Suggestion::replaced`]).
+/// characters just before it (see [`Suggestion::replaced`]) and typing over
+/// closing brackets just after it (see [`Suggestion::consumed`]).
 ///
 /// `buffer_key`, `version` and `anchor` say where it applies. The frontend
 /// updates `version` after its own edits (typing through, partial accepts),
@@ -17,6 +18,9 @@ pub struct Suggestion {
     pub anchor: Pos,
     text: String,
     replaced: usize,
+    /// Byte offsets in `text` of closing brackets that type over the ones
+    /// after `anchor`, in order.
+    over: Vec<usize>,
 }
 
 /// What typing one character did to a suggestion.
@@ -38,7 +42,28 @@ impl Suggestion {
             anchor,
             text,
             replaced: 0,
+            over: Vec::new(),
         }
+    }
+
+    /// The same suggestion, its closing brackets at byte offsets `over` of
+    /// its text typing over the closing brackets just after `anchor`, the
+    /// first over the first, and so on.
+    pub fn typing_over(self, over: Vec<usize>) -> Self {
+        Self { over, ..self }
+    }
+
+    /// How many closing brackets just after the cursor the rest of the
+    /// suggestion types over. An accept that takes one of the suggestion's
+    /// own brackets among them deletes the one in the buffer.
+    pub fn consumed(&self) -> usize {
+        self.over.len()
+    }
+
+    /// Whether the suggestion's next character types over the bracket after
+    /// the cursor.
+    pub fn next_types_over(&self) -> bool {
+        self.over.first() == Some(&0)
     }
 
     /// The same suggestion, replacing the `replaced` characters before
@@ -77,15 +102,23 @@ impl Suggestion {
         self.buffer_key == buffer_key && self.version == version && self.anchor == cursor
     }
 
-    /// Consumes `typed` if it is the suggestion's next character.
+    /// Consumes `typed` if it is the suggestion's next character. `over`
+    /// says the editor moved over the closing bracket after the cursor
+    /// instead of inserting `typed`, which follows the suggestion only where
+    /// it types over that bracket.
     ///
     /// A newline always diverges: auto-indent makes the text after it
     /// unpredictable. So does any typing while characters before the cursor
     /// are to be replaced: typing keeps them.
-    pub fn type_through(&mut self, typed: char) -> TypeThrough {
+    pub fn type_through(&mut self, typed: char, over: bool) -> TypeThrough {
         match self.text.chars().next() {
-            Some(next) if next == typed && typed != '\n' && self.replaced == 0 => {
-                self.text.drain(..next.len_utf8());
+            Some(next)
+                if next == typed
+                    && typed != '\n'
+                    && self.replaced == 0
+                    && over == self.next_types_over() =>
+            {
+                self.drop_front(next.len_utf8());
                 self.anchor.col += 1;
                 if self.text.is_empty() {
                     TypeThrough::Finished
@@ -112,10 +145,39 @@ impl Suggestion {
         self.take(line_end(&self.text))
     }
 
+    /// Consumes `open` if it is the suggestion's next character, when the
+    /// editor typed it with its closing bracket `close` after the cursor.
+    /// That bracket then stands for the one in the suggestion that closes
+    /// `open`, which must be on the same line.
+    pub fn type_pair(&mut self, open: char, close: char) -> TypeThrough {
+        if !self.text.starts_with(open) || self.replaced > 0 || self.next_types_over() {
+            return TypeThrough::Diverged;
+        }
+        let rest = &self.text[open.len_utf8()..];
+        let Some(closing) = closing_bracket(rest).filter(|&at| rest[at..].starts_with(close))
+        else {
+            return TypeThrough::Diverged;
+        };
+        self.drop_front(open.len_utf8());
+        self.over.insert(0, closing);
+        self.anchor.col += 1;
+        TypeThrough::Matched
+    }
+
+    /// Drops the first `end` bytes of the text, and the brackets among them
+    /// that type over others.
+    fn drop_front(&mut self, end: usize) -> String {
+        self.over.retain(|&offset| offset >= end);
+        for offset in &mut self.over {
+            *offset -= end;
+        }
+        self.text.drain(..end).collect()
+    }
+
     fn take(&mut self, end: usize) -> String {
         self.anchor.col = self.anchor.col.saturating_sub(self.replaced);
         self.replaced = 0;
-        let taken: String = self.text.drain(..end).collect();
+        let taken = self.drop_front(end);
         for c in taken.chars() {
             if c == '\n' {
                 self.anchor.line += 1;
@@ -126,6 +188,21 @@ impl Suggestion {
         }
         taken
     }
+}
+
+/// Where the first line of `text` closes a bracket opened before it.
+fn closing_bracket(text: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    for (index, c) in text.char_indices() {
+        match c {
+            '\n' => return None,
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' if depth == 0 => return Some(index),
+            ')' | ']' | '}' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
 }
 
 fn is_word_char(c: char) -> bool {
@@ -207,9 +284,61 @@ mod tests {
     use super::*;
 
     #[test]
+    fn brackets_typed_over_go_with_the_part_that_holds_them() {
+        // `func (l|)`: the suggestion's `)` types over the one after the cursor.
+        let mut s = Suggestion::new(1, 1, Pos::new(0, 7), "s *T) String() {".to_string())
+            .typing_over(vec![4]);
+        assert_eq!(s.consumed(), 1);
+        assert_eq!(s.take_word(), "s");
+        assert_eq!(s.type_through(' ', false), TypeThrough::Matched);
+        assert_eq!(s.take_word(), "*");
+        assert_eq!(s.consumed(), 1, "the bracket is still ahead");
+        assert_eq!(s.take_word(), "T");
+        assert!(s.next_types_over());
+        assert_eq!(
+            s.type_through(')', false),
+            TypeThrough::Diverged,
+            "inserting a second bracket is not the suggestion"
+        );
+        assert_eq!(s.type_through(')', true), TypeThrough::Matched);
+        assert_eq!(s.consumed(), 0);
+        assert_eq!(s.take_all(), " String() {");
+    }
+
+    #[test]
+    fn typing_an_auto_paired_bracket_keeps_the_suggestion() {
+        // `func |` then `(`: the editor inserts `()`.
+        let text = "(p *Program) String() string {\n\treturn \"\"\n}";
+        let mut s = Suggestion::new(1, 1, Pos::new(0, 5), text.to_string());
+        assert_eq!(s.type_pair('(', ')'), TypeThrough::Matched);
+        assert_eq!(s.anchor, Pos::new(0, 6));
+        assert_eq!(s.consumed(), 1);
+        assert_eq!(s.take_line(), "p *Program) String() string {");
+        assert_eq!(s.consumed(), 0);
+
+        // Inner pairs come before the brackets already typed over.
+        let mut s =
+            Suggestion::new(1, 1, Pos::new(0, 4), "(x), y)".to_string()).typing_over(vec![6]);
+        assert_eq!(s.type_pair('(', ')'), TypeThrough::Matched);
+        assert_eq!(s.consumed(), 2);
+        assert_eq!(s.type_through('x', false), TypeThrough::Matched);
+        assert_eq!(s.type_through(')', true), TypeThrough::Matched);
+        assert_eq!(s.consumed(), 1);
+
+        // A pair the suggestion closes on a later line, or never, drops it.
+        let mut s = Suggestion::new(1, 1, Pos::new(0, 0), "{\n}".to_string());
+        assert_eq!(s.type_pair('{', '}'), TypeThrough::Diverged);
+        let mut s = Suggestion::new(1, 1, Pos::new(0, 0), "(a]".to_string());
+        assert_eq!(s.type_pair('(', ')'), TypeThrough::Diverged);
+    }
+
+    #[test]
     fn replaced_spaces_go_with_the_first_accept_and_stop_type_through() {
         let mut suggestion = Suggestion::new(1, 1, Pos::new(0, 10), "42;".to_string()).replacing(2);
-        assert_eq!(suggestion.clone().type_through('4'), TypeThrough::Diverged);
+        assert_eq!(
+            suggestion.clone().type_through('4', false),
+            TypeThrough::Diverged
+        );
         assert_eq!(suggestion.replaced(), 2);
         assert_eq!(suggestion.take_word(), "42");
         assert_eq!(suggestion.replaced(), 0);
@@ -218,7 +347,7 @@ mod tests {
             Pos::new(0, 10),
             "8, then the two characters taken"
         );
-        assert_eq!(suggestion.type_through(';'), TypeThrough::Finished);
+        assert_eq!(suggestion.type_through(';', false), TypeThrough::Finished);
     }
 
     fn suggestion(text: &str) -> Suggestion {
@@ -228,18 +357,18 @@ mod tests {
     #[test]
     fn typing_the_predicted_text_keeps_the_suggestion() {
         let mut s = suggestion("ab");
-        assert_eq!(s.type_through('a'), TypeThrough::Matched);
+        assert_eq!(s.type_through('a', false), TypeThrough::Matched);
         assert_eq!(s.text(), "b");
         assert_eq!(s.anchor, Pos::new(3, 5));
-        assert_eq!(s.type_through('b'), TypeThrough::Finished);
+        assert_eq!(s.type_through('b', false), TypeThrough::Finished);
         assert!(s.is_empty());
 
         let mut s = suggestion("ab");
-        assert_eq!(s.type_through('x'), TypeThrough::Diverged);
+        assert_eq!(s.type_through('x', false), TypeThrough::Diverged);
         assert_eq!(s.text(), "ab");
 
         let mut s = suggestion("\nx");
-        assert_eq!(s.type_through('\n'), TypeThrough::Diverged);
+        assert_eq!(s.type_through('\n', false), TypeThrough::Diverged);
     }
 
     #[test]

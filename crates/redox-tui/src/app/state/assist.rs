@@ -499,7 +499,9 @@ impl EditorState {
             anchor.line,
             anchor.col.saturating_sub(suggestion.replaced()),
         );
+        let typed_over = Pos::new(anchor.line, anchor.col + suggestion.consumed());
         let mut snapshot = self.assist_snapshot(active, version, anchor);
+        snapshot.buffer.delete_range(anchor, typed_over);
         snapshot.buffer.delete_range(start, anchor);
         snapshot.cursor = snapshot.buffer.insert(start, &text);
         if let Some(engine) = self.assist.engine.as_mut() {
@@ -629,12 +631,14 @@ impl EditorState {
     pub fn assist_preview(&self) -> Option<CompletionPreview> {
         let suggestion = self.visible_assist_suggestion()?;
         let cursor = self.active_cursor_pos();
+        // The suggestion's own closing brackets stand in for the ones it
+        // types over.
         let suffix = self
             .session
             .active_buffer()
             .line_string(cursor.line)
             .chars()
-            .skip(cursor.col)
+            .skip(cursor.col + suggestion.consumed())
             .collect();
         let text = ghost_text(suggestion.first_line());
         Some(CompletionPreview { text, suffix })
@@ -701,11 +705,13 @@ impl EditorState {
             return false;
         };
         let replaced = suggestion.replaced();
+        let consumed = suggestion.consumed();
         let text = match part {
             AcceptPart::All => suggestion.take_all(),
             AcceptPart::Word => suggestion.take_word(),
             AcceptPart::Line => suggestion.take_line(),
         };
+        let typed_over = consumed - suggestion.consumed();
         if suggestion.is_empty() {
             self.assist.suggestion = None;
             self.assist.ask_now = true;
@@ -713,21 +719,23 @@ impl EditorState {
         if text.is_empty() {
             return false;
         }
-        if replaced == 0 {
+        if replaced == 0 && typed_over == 0 {
             self.insert_text_at_cursor(&text, viewport_width_cells, text_vh, true);
         } else {
-            self.replace_before_cursor(replaced, &text, viewport_width_cells, text_vh);
+            self.replace_around_cursor(replaced, typed_over, &text, viewport_width_cells, text_vh);
         }
         self.close_completion();
         self.follow_assist_edit();
         true
     }
 
-    /// Replaces the `replaced` characters before the cursor with `text`, as
-    /// one step to undo.
-    fn replace_before_cursor(
+    /// Replaces the `replaced` characters before the cursor and the
+    /// `typed_over` closing brackets after it with `text`, as one step to
+    /// undo.
+    fn replace_around_cursor(
         &mut self,
         replaced: usize,
+        typed_over: usize,
         text: &str,
         viewport_width_cells: usize,
         text_vh: usize,
@@ -738,6 +746,7 @@ impl EditorState {
         let cursor = view.cursor.cursor;
         let start = Pos::new(cursor.line, cursor.col.saturating_sub(replaced));
         let buffer = self.session.active_buffer_mut();
+        buffer.delete_range(cursor, Pos::new(cursor.line, cursor.col + typed_over));
         buffer.delete_range(start, cursor);
         view.cursor.cursor = buffer.insert(start, text);
         view.cursor
@@ -765,18 +774,30 @@ impl EditorState {
     }
 
     /// Keeps the suggestion when what was typed matches its next character,
-    /// and drops it otherwise. Auto-pairs and soft tabs insert more than was
-    /// typed, so they drop it too.
+    /// and drops it otherwise.
+    ///
+    /// The buffer's length says what the editor did with it: one more
+    /// character is a plain insert; none, moving over the closing bracket
+    /// after the cursor; two, an opening bracket and its auto-paired closer.
+    /// Anything else, such as a soft tab, drops the suggestion.
     pub(super) fn assist_after_typed(&mut self, typed: char, mark: Option<usize>) {
         let Some(length_before) = mark else {
             return;
         };
-        let one_char = self.session.active_buffer().len_chars() == length_before + 1;
-        let followed =
-            one_char
-                && self.assist.suggestion.as_mut().is_some_and(|suggestion| {
-                    suggestion.type_through(typed) == TypeThrough::Matched
-                });
+        let added = self
+            .session
+            .active_buffer()
+            .len_chars()
+            .checked_sub(length_before);
+        let followed = self.assist.suggestion.as_mut().is_some_and(|suggestion| {
+            let outcome = match (added, closing_pair(typed)) {
+                (Some(0), _) => suggestion.type_through(typed, true),
+                (Some(1), _) => suggestion.type_through(typed, false),
+                (Some(2), Some(close)) => suggestion.type_pair(typed, close),
+                _ => TypeThrough::Diverged,
+            };
+            outcome == TypeThrough::Matched
+        });
         if followed {
             self.follow_assist_edit();
         } else {
@@ -1056,6 +1077,16 @@ pub(super) fn line_offset_around_ghost_rows(
     match row_offset.checked_sub(cursor_row) {
         Some(below) => cursor_row + below.saturating_sub(ghost_rows),
         None => row_offset,
+    }
+}
+
+/// The bracket that auto-pairing types after `open`.
+fn closing_pair(open: char) -> Option<char> {
+    match open {
+        '(' => Some(')'),
+        '[' => Some(']'),
+        '{' => Some('}'),
+        _ => None,
     }
 }
 
@@ -1493,6 +1524,61 @@ mod tests {
         press(&mut state, InputAction::InsertChar('x'));
         assert_eq!(ghost(&state), None);
         assert_eq!(line(&state, 0), "let x = 4x");
+    }
+
+    fn suffix(state: &EditorState) -> Option<String> {
+        state.assist_preview().map(|preview| preview.suffix)
+    }
+
+    #[test]
+    fn typing_brackets_follows_a_suggestion_through_auto_pairing() {
+        let model = FakeModel::new(&["(x) + 1"]);
+        let mut state = editor("let y = f\n", &model);
+        press(
+            &mut state,
+            InputAction::EnterInsert(crate::input::InsertKind::AppendLineEnd),
+        );
+        settle(&mut state);
+        assert_eq!(ghost(&state).as_deref(), Some("(x) + 1"));
+
+        // `(` comes with its `)`, which the suggestion's own `)` stands for.
+        press(&mut state, InputAction::InsertChar('('));
+        assert_eq!(line(&state, 0), "let y = f()");
+        assert_eq!(ghost(&state).as_deref(), Some("x) + 1"));
+        assert_eq!(suffix(&state).as_deref(), Some(""), "the `)` is hidden");
+
+        press(&mut state, InputAction::InsertChar('x'));
+        assert_eq!(ghost(&state).as_deref(), Some(") + 1"));
+        // Typing `)` moves over the buffer's.
+        press(&mut state, InputAction::InsertChar(')'));
+        assert_eq!(line(&state, 0), "let y = f(x)");
+        assert_eq!(ghost(&state).as_deref(), Some(" + 1"));
+
+        press(&mut state, InputAction::SnippetNext);
+        assert_eq!(line(&state, 0), "let y = f(x) + 1");
+    }
+
+    #[test]
+    fn a_suggestion_inside_auto_paired_brackets_closes_them_itself() {
+        let model = FakeModel::new(&["ls *LetStatement) String() string {"]);
+        let mut state = editor("func ()\n", &model);
+        move_cursor(&mut state, Pos::new(0, 6));
+        press(
+            &mut state,
+            InputAction::EnterInsert(crate::input::InsertKind::Insert),
+        );
+        settle(&mut state);
+        assert_eq!(
+            ghost(&state).as_deref(),
+            Some("ls *LetStatement) String() string {")
+        );
+        assert_eq!(suffix(&state).as_deref(), Some(""));
+
+        press(&mut state, InputAction::AssistAcceptWord);
+        assert_eq!(line(&state, 0), "func (ls)", "the bracket is still ahead");
+        press(&mut state, InputAction::SnippetNext);
+        assert_eq!(line(&state, 0), "func (ls *LetStatement) String() string {");
+        assert_eq!(state.active_cursor_pos(), Pos::new(0, 41));
     }
 
     #[test]

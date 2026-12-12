@@ -22,7 +22,7 @@ use crate::fim::FimTemplate;
 use crate::fix::{Fix, FixPlan, FixTarget, plan_fix};
 use crate::http::Endpoint;
 use crate::models::{self, ModelSpec};
-use crate::postprocess::{finish_completion, fit_to_spaces};
+use crate::postprocess::{brackets_typed_over, finish_completion, fit_to_spaces};
 use crate::server::{ManagedServer, ModelSource, ServerLaunch, ServerState};
 use crate::suggestion::{Suggestion, SuggestionCache};
 use crate::worker::{AssistWorker, Job};
@@ -715,7 +715,8 @@ impl Drop for Assist {
 }
 
 /// A suggestion from a cleaned answer, replacing whatever loose spaces before
-/// the cursor the answer didn't keep.
+/// the cursor the answer didn't keep, and typing over the closing brackets
+/// after it that the answer closes itself.
 fn placed(
     text: &str,
     context: &CursorContext,
@@ -724,7 +725,10 @@ fn placed(
     anchor: Pos,
 ) -> Suggestion {
     let (text, replaced) = fit_to_spaces(text, &context.loose_spaces);
-    Suggestion::new(buffer_key, version, anchor, text).replacing(replaced)
+    let over = brackets_typed_over(&text, &context.line_suffix);
+    Suggestion::new(buffer_key, version, anchor, text)
+        .replacing(replaced)
+        .typing_over(over)
 }
 
 fn display_path(path: Option<&Path>) -> String {

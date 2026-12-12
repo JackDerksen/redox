@@ -70,6 +70,14 @@ pub struct CursorContext {
 
 const ECHO_LINES: usize = 3;
 
+/// Whether `rest`, the code after the cursor on its line, is only closing
+/// brackets, as auto-pairing leaves after `(`. A suggestion may type over
+/// them, so it may also run to several lines.
+pub fn only_closers(rest: &str) -> bool {
+    let rest = rest.trim_end();
+    !rest.is_empty() && rest.chars().all(|c| matches!(c, ')' | ']' | '}'))
+}
+
 /// Builds the context for a suggestion at `cursor`, or `None` when the cursor
 /// is somewhere a suggestion would get in the way: right in front of a word or
 /// an opening bracket. In front of a closing bracket or punctuation is fine,
@@ -127,7 +135,8 @@ pub fn cursor_context(
     }
     input_suffix.push('\n');
 
-    let mode = if limits.max_lines <= 1 || !line_suffix.trim().is_empty() {
+    let open_line = line_suffix.trim().is_empty() || only_closers(line_suffix);
+    let mode = if limits.max_lines <= 1 || !open_line {
         LineMode::Single
     } else {
         LineMode::Multi {
@@ -240,9 +249,14 @@ mod tests {
         let context = cursor_context(&text, Pos::new(0, 5), &limits(6)).unwrap();
         assert_eq!(context.mode, LineMode::Multi { max_lines: 6 });
 
+        // Auto-paired brackets may be typed over, so they leave room too.
         let text = buffer("call()\n");
         let context = cursor_context(&text, Pos::new(0, 5), &limits(6)).unwrap();
         assert_eq!(context.line_suffix, ")");
+        assert_eq!(context.mode, LineMode::Multi { max_lines: 6 });
+
+        let text = buffer("call();\n");
+        let context = cursor_context(&text, Pos::new(0, 5), &limits(6)).unwrap();
         assert_eq!(context.mode, LineMode::Single);
     }
 

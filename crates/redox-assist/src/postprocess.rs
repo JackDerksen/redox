@@ -5,7 +5,7 @@
 //! from cutting that away.
 
 use crate::backend::Completion;
-use crate::context::{CursorContext, LineMode};
+use crate::context::{CursorContext, LineMode, only_closers};
 
 /// Turns the model's answer into the text to suggest, or `None` when nothing
 /// useful is left: [`without_unfinished_line`] if the server cut it off, then
@@ -40,7 +40,20 @@ pub fn clean_completion(raw: &str, context: &CursorContext) -> Option<String> {
 
     // Don't repeat text that already follows the cursor.
     let rest = context.line_suffix.trim();
-    if !rest.is_empty()
+    if only_closers(&context.line_suffix) {
+        // Auto-paired brackets: the answer may type over them, but only if
+        // its first line closes them, in order. Otherwise it stays on one
+        // line and stops before closing something else.
+        let first = &lines[0];
+        if typed_over(first, context.line_suffix.trim_end()).is_none() {
+            lines.truncate(1);
+            if let Some(&start) = unopened_closers(&lines[0]).first() {
+                lines[0].truncate(start);
+                let trimmed = lines[0].trim_end().len();
+                lines[0].truncate(trimmed);
+            }
+        }
+    } else if !rest.is_empty()
         && let [only] = lines.as_mut_slice()
     {
         let kept = only.len() - overlap_with_rest(only, rest);
@@ -67,19 +80,51 @@ fn overlap_with_rest(line: &str, rest: &str) -> usize {
     if line.ends_with(rest) {
         return rest.len();
     }
-    let mut open = Vec::new();
+    unopened_closers(line)
+        .into_iter()
+        .find(|&start| rest.starts_with(&line[start..]))
+        .map_or(0, |start| line.len() - start)
+}
+
+/// Byte offsets of the closing brackets in `line` that close nothing `line`
+/// opened, so close brackets opened before it.
+fn unopened_closers(line: &str) -> Vec<usize> {
+    let mut open = 0usize;
     let mut unopened = Vec::new();
     for (index, c) in line.char_indices() {
         match c {
-            '(' | '[' | '{' => open.push(c),
-            ')' | ']' | '}' if open.pop().is_none() => unopened.push(index),
+            '(' | '[' | '{' => open += 1,
+            ')' | ']' | '}' if open == 0 => unopened.push(index),
+            ')' | ']' | '}' => open -= 1,
             _ => {}
         }
     }
     unopened
-        .into_iter()
-        .find(|&start| rest.starts_with(&line[start..]))
-        .map_or(0, |start| line.len() - start)
+}
+
+/// Where `line`, a suggestion's first line, types over `closers`, the
+/// brackets after the cursor: the offsets of its first unopened closing
+/// brackets, if they are the same brackets in the same order.
+fn typed_over(line: &str, closers: &str) -> Option<Vec<usize>> {
+    let unopened = unopened_closers(line);
+    let wanted: Vec<char> = closers.chars().collect();
+    let offsets = unopened.get(..wanted.len())?.to_vec();
+    offsets
+        .iter()
+        .zip(&wanted)
+        .all(|(&offset, &closer)| line[offset..].starts_with(closer))
+        .then_some(offsets)
+}
+
+/// The offsets in `text`, a cleaned suggestion, of the closing brackets that
+/// type over the ones in `line_suffix`, the code after the cursor. Empty
+/// unless that code is only closing brackets and the suggestion closes them.
+pub fn brackets_typed_over(text: &str, line_suffix: &str) -> Vec<usize> {
+    if !only_closers(line_suffix) {
+        return Vec::new();
+    }
+    let first = text.split('\n').next().unwrap_or_default();
+    typed_over(first, line_suffix.trim_end()).unwrap_or_default()
 }
 
 /// Where a cleaned answer goes when the context left loose spaces out of the
@@ -195,8 +240,30 @@ mod tests {
         assert_eq!(clean_completion("a, b);", &ctx).as_deref(), Some("a, b"));
         assert_eq!(clean_completion(")", &ctx), None);
         assert_eq!(clean_completion(");", &ctx), None);
-        let ctx = context(")", &[], 0, LineMode::Single);
+        let ctx = context("))", &[], 0, LineMode::Single);
         assert_eq!(clean_completion("x)", &ctx).as_deref(), Some("x"));
+    }
+
+    #[test]
+    fn answers_may_type_over_auto_paired_brackets() {
+        // `func (|)`: the answer closes the `(` itself, and may go on.
+        let ctx = context(")", &[], 0, LineMode::Multi { max_lines: 6 });
+        let answer = "ls *LetStatement) String() string {\n\treturn \"\"\n}";
+        let text = clean_completion(answer, &ctx).unwrap();
+        assert_eq!(text, answer);
+        assert_eq!(brackets_typed_over(&text, ")"), vec![16]);
+        assert_eq!(clean_completion("x)", &ctx).as_deref(), Some("x)"));
+        assert_eq!(clean_completion(")", &ctx), None);
+
+        // An answer that doesn't close them stays on one line, before the
+        // first bracket it doesn't open.
+        let text = clean_completion("a, b\nmore", &ctx).unwrap();
+        assert_eq!(text, "a, b");
+        assert!(brackets_typed_over(&text, ")").is_empty());
+        let ctx = context("])", &[], 0, LineMode::Multi { max_lines: 6 });
+        assert_eq!(clean_completion("0) + 1])", &ctx).as_deref(), Some("0"));
+        assert_eq!(brackets_typed_over("i]).len()", "])"), vec![1, 2]);
+        assert!(brackets_typed_over("i])", "x)").is_empty());
     }
 
     #[test]
