@@ -40,3 +40,20 @@ assist.start()?;
 // if let Some(suggestion) = assist.poll() { /* draw suggestion.first_line() */ }
 # Ok::<(), redox_assist::AssistError>(())
 ```
+
+## Measuring suggestions
+
+`examples/eval.rs` hides code from a project, asks a running llama-server for
+it through this crate's own context building and cleanup, and reports how
+often the answer matches and how long it took:
+
+```text
+llama-server -hf ggml-org/Qwen2.5-Coder-1.5B-Q8_0-GGUF:Q8_0 --port 8099 \
+    -c 16384 -np 1 -b 1024 -ub 1024 --cache-reuse 256 --cache-ram 0
+cargo run -p redox-assist --release --example eval -- --repo . --keystroke
+```
+
+`--task block` hides block bodies instead of the rest of a line. `--keystroke`
+times a request just after the one before it, the cost of a keystroke once
+the server has the file cached; without it, every spot starts cold.
+`--cache-ram 0` stops the server answering repeat runs from memory.

@@ -4,7 +4,20 @@
 //! that are already closed, and loop. Most of how good suggestions feel comes
 //! from cutting that away.
 
+use crate::backend::Completion;
 use crate::context::{CursorContext, LineMode};
+
+/// Turns the model's answer into the text to suggest, or `None` when nothing
+/// useful is left: [`without_unfinished_line`] if the server cut it off, then
+/// [`clean_completion`].
+pub fn finish_completion(completion: &Completion, context: &CursorContext) -> Option<String> {
+    let raw = if completion.cut_short {
+        without_unfinished_line(&completion.text)
+    } else {
+        &completion.text
+    };
+    clean_completion(raw, context)
+}
 
 /// Cleans a raw completion, or returns `None` when nothing useful is left.
 pub fn clean_completion(raw: &str, context: &CursorContext) -> Option<String> {

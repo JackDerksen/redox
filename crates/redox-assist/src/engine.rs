@@ -21,7 +21,7 @@ use crate::exclude::ExcludeList;
 use crate::fim::FimTemplate;
 use crate::http::Endpoint;
 use crate::models::{self, ModelSpec};
-use crate::postprocess::{clean_completion, without_unfinished_line};
+use crate::postprocess::finish_completion;
 use crate::server::{ManagedServer, ModelSource, ServerLaunch, ServerState};
 use crate::suggestion::{Suggestion, SuggestionCache};
 use crate::worker::{AssistWorker, Job};
@@ -427,12 +427,7 @@ impl Assist {
                     if in_flight.warm {
                         continue;
                     }
-                    let raw = if completion.cut_short {
-                        without_unfinished_line(&completion.text)
-                    } else {
-                        &completion.text
-                    };
-                    let text = clean_completion(raw, &in_flight.context);
+                    let text = finish_completion(&completion, &in_flight.context);
                     // Remember "nothing" too, so this spot isn't asked again.
                     self.cache
                         .insert(in_flight.cache_key, text.clone().unwrap_or_default());
