@@ -28,6 +28,14 @@ itself, or connect to one you run. Requests go over plain HTTP to localhost.
   code after the cursor or runs past the end of the block.
 - **Suggestions.** Accept all, a word or a line, and keep a suggestion alive
   while you type the characters it predicted.
+- **Fixes.** Asks the model to write an existing line again, with the old
+  line, or a diagnostic's message, in a comment above the gap. For a
+  diagnostic its answer replaces the line. Otherwise Redox keeps the old line
+  and takes only the edits that cannot change what it does: corrected words
+  and spacing between tokens both sides share. A word used nowhere else in
+  the file, close to one that is, is fixed if a second request that doesn't
+  show the line writes that word. Long lines are broken in their brackets
+  without the model.
 
 ## Usage
 
@@ -60,3 +68,11 @@ cargo run -p redox-assist --release --example eval -- --repo . --keystroke
 times a request just after the one before it, the cost of a keystroke once
 the server has the file cached; without it, every spot starts cold.
 `--cache-ram 0` stops the server answering repeat runs from memory.
+
+`--task fix` measures fixes. A third of its lines go in as written, where any
+fix is a false alarm; the rest have two letters swapped in a word, or a space
+dropped or doubled. It reports how often the fix restores the original line.
+On 60 lines of this repository the default model made no false alarms,
+restored 70% of the typos and 75% of the spacing slips, and offered nothing
+for most of the rest. `--no-model` leaves the model out, which measures the
+checks made without it on thousands of lines in a second.

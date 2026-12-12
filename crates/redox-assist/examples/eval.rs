@@ -16,6 +16,11 @@
 //! lines. `--context` lists what to send besides the current file, and each
 //! is measured on the same spots: `file` sends nothing else.
 //!
+//! `--task fix` asks for single lines anew, as a fix does: lines as they are,
+//! where any fix is a false alarm, and lines with a typo or a spacing slip
+//! planted in them, where the fix should restore the original. `--no-model`
+//! leaves the model out, to measure the fixes made without it.
+//!
 //! Spots come from different files, so each prompt starts cold. With
 //! `--keystroke`, each spot is first asked for with one character fewer, as if
 //! it had just been typed, and the timings are the second request's: the cost
@@ -27,7 +32,8 @@ use std::time::{Duration, Instant};
 
 use redox_assist::{
     Api, AssistConfig, CancelToken, Completion, CompletionBackend, CompletionRequest,
-    ContextLimits, Endpoint, FimTemplate, HttpBackend, cursor_context, finish_completion,
+    ContextLimits, Endpoint, FimTemplate, FixTarget, HttpBackend, cursor_context,
+    finish_completion, plan_fix,
 };
 use redox_core::{Pos, TextBuffer};
 
@@ -41,8 +47,12 @@ fn main() {
     };
     let files = source_files(&args.repo, &args.extensions);
     let mut rng = Rng(args.seed.max(1));
+    if args.task == Task::Fix {
+        run_fixes(&args, &files, &mut rng);
+        return;
+    }
     let spots = match args.task {
-        Task::Line => line_spots(&files, args.samples, &mut rng),
+        Task::Line | Task::Fix => line_spots(&files, args.samples, &mut rng),
         Task::Block => block_spots(&files, args.samples, &mut rng),
     };
     println!(
@@ -68,7 +78,7 @@ fn main() {
         prefix_lines: args.prefix_lines.unwrap_or(defaults.prefix_lines),
         suffix_lines: args.suffix_lines.unwrap_or(defaults.suffix_lines),
         max_lines: match args.task {
-            Task::Line => 1,
+            Task::Line | Task::Fix => 1,
             Task::Block => defaults.max_lines,
         },
         ..ContextLimits::default()
@@ -119,14 +129,15 @@ fn main() {
     }
 }
 
-const USAGE: &str = "usage: eval --repo PATH [--endpoint URL] [--task line|block] \
+const USAGE: &str = "usage: eval --repo PATH [--endpoint URL] [--task line|block|fix] \
 [--samples N] [--seed N] [--context file[,...]] [--ext rs[,...]] [--prefix-lines N] \
-[--suffix-lines N] [--keystroke] [--verbose]";
+[--suffix-lines N] [--keystroke] [--no-model] [--verbose]";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Task {
     Line,
     Block,
+    Fix,
 }
 
 impl Task {
@@ -134,6 +145,7 @@ impl Task {
         match self {
             Self::Line => "line",
             Self::Block => "block",
+            Self::Fix => "fix",
         }
     }
 }
@@ -169,6 +181,8 @@ struct Args {
     prefix_lines: Option<usize>,
     suffix_lines: Option<usize>,
     keystroke: bool,
+    /// For the fix task: skip the model, to measure the fixes made without it.
+    no_model: bool,
     verbose: bool,
 }
 
@@ -185,6 +199,7 @@ impl Args {
             prefix_lines: None,
             suffix_lines: None,
             keystroke: false,
+            no_model: false,
             verbose: false,
         };
         while let Some(flag) = args.next() {
@@ -196,6 +211,7 @@ impl Args {
                     parsed.task = match value()?.as_str() {
                         "line" => Task::Line,
                         "block" => Task::Block,
+                        "fix" => Task::Fix,
                         other => return Err(format!("unknown task `{other}`")),
                     }
                 }
@@ -212,6 +228,7 @@ impl Args {
                 "--suffix-lines" => parsed.suffix_lines = Some(number(&value()?)?),
                 "--keystroke" => parsed.keystroke = true,
                 "--verbose" => parsed.verbose = true,
+                "--no-model" => parsed.no_model = true,
                 other => return Err(format!("unknown flag `{other}`")),
             }
         }
@@ -451,7 +468,7 @@ fn score(
 ) -> SpotResult {
     let got: Vec<&str> = text.split('\n').collect();
     let (got, want) = match task {
-        Task::Line => (
+        Task::Line | Task::Fix => (
             got[0].trim_end().to_string(),
             spot.want[0].trim_end().to_string(),
         ),
@@ -510,6 +527,200 @@ fn similarity(a: &str, b: &str) -> f64 {
         previous = current;
     }
     1.0 - previous[b.len()] as f64 / a.len().max(b.len()) as f64
+}
+
+/// How a line was spoilt for the fix task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Slip {
+    None,
+    Typo,
+    Spacing,
+}
+
+impl Slip {
+    fn name(self) -> &'static str {
+        match self {
+            Self::None => "as written",
+            Self::Typo => "typo planted",
+            Self::Spacing => "spacing slip",
+        }
+    }
+}
+
+/// Swaps two letters inside a word of four or more.
+fn plant_typo(line: &str, rng: &mut Rng) -> Option<String> {
+    let chars: Vec<char> = line.chars().collect();
+    let mut words = Vec::new();
+    let mut start = None;
+    for (index, &c) in chars.iter().chain(std::iter::once(&' ')).enumerate() {
+        match (is_word(c), start) {
+            (true, None) => start = Some(index),
+            (false, Some(first)) => {
+                if index - first >= 4 {
+                    words.push(first..index);
+                }
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if words.is_empty() {
+        return None;
+    }
+    let word = words[rng.below(words.len())].clone();
+    let at = word.start + 1 + rng.below(word.len() - 2);
+    if at + 1 >= word.end || chars[at] == chars[at + 1] {
+        return None;
+    }
+    let mut spoilt = chars;
+    spoilt.swap(at, at + 1);
+    Some(spoilt.into_iter().collect())
+}
+
+/// Drops the space after a comma or around an `=`, or doubles one.
+fn plant_spacing(line: &str, rng: &mut Rng) -> Option<String> {
+    let indent = indent_of(line);
+    let code = &line[indent..];
+    let spots: Vec<usize> = code
+        .match_indices(", ")
+        .map(|(index, _)| index + 1)
+        .chain(code.match_indices(" = ").map(|(index, _)| index))
+        .collect();
+    if spots.is_empty() {
+        return None;
+    }
+    let at = indent + spots[rng.below(spots.len())];
+    let mut spoilt = line.to_string();
+    if rng.below(2) == 0 {
+        spoilt.remove(at);
+    } else {
+        spoilt.insert(at, ' ');
+    }
+    Some(spoilt)
+}
+
+fn run_fixes(args: &Args, files: &[SourceFile], rng: &mut Rng) {
+    let endpoint = Endpoint::parse(&args.endpoint).unwrap_or_else(|error| {
+        eprintln!("{error}");
+        std::process::exit(2);
+    });
+    let mut backend = HttpBackend::new(
+        endpoint,
+        Api::Infill,
+        FimTemplate::Qwen,
+        "",
+        Duration::from_secs(60),
+    );
+    let defaults = AssistConfig::default();
+    let limits = ContextLimits {
+        prefix_lines: args.prefix_lines.unwrap_or(defaults.prefix_lines),
+        suffix_lines: args.suffix_lines.unwrap_or(defaults.suffix_lines),
+        ..ContextLimits::default()
+    };
+    let mut candidates = Vec::new();
+    for (file_index, file) in files.iter().enumerate() {
+        for (line_index, line) in file.lines[..code_end(&file.lines)].iter().enumerate() {
+            let code = line.trim();
+            if (12..=100).contains(&code.len()) && !code.starts_with("//") && line_index > 20 {
+                candidates.push((file_index, line_index));
+            }
+        }
+    }
+    // Counts by slip and outcome: restored, another fix, or none.
+    let mut tally: BTreeMap<(Slip, &str), usize> = BTreeMap::new();
+    let mut totals: BTreeMap<Slip, usize> = BTreeMap::new();
+    let mut taken = 0;
+    while taken < args.samples && !candidates.is_empty() {
+        let (file_index, line_index) = candidates.swap_remove(rng.below(candidates.len()));
+        let file = &files[file_index];
+        let original = &file.lines[line_index];
+        let slip = [Slip::None, Slip::Typo, Slip::Spacing][taken % 3];
+        let spoilt = match slip {
+            Slip::None => Some(original.clone()),
+            Slip::Typo => plant_typo(original, rng),
+            Slip::Spacing => plant_spacing(original, rng),
+        };
+        let Some(spoilt) = spoilt else {
+            continue;
+        };
+        taken += 1;
+        let mut lines = file.lines.clone();
+        lines[line_index] = spoilt.clone();
+        let buffer = TextBuffer::from_text(&(lines.join("\n") + "\n"));
+        let path = file.path.to_string_lossy().into_owned();
+        let target = FixTarget {
+            lines: line_index..line_index + 1,
+            diagnostic: None,
+        };
+        let Some((context, plan)) = plan_fix(&buffer, &path, &target, &limits) else {
+            continue;
+        };
+        let request = CompletionRequest {
+            path,
+            context: context.clone(),
+            extras: Vec::new(),
+            n_predict: defaults.n_predict,
+            max_predict_ms: defaults.max_predict_ms,
+        };
+        let mut ask = |context: &redox_assist::CursorContext| {
+            let request = CompletionRequest {
+                context: context.clone(),
+                ..request.clone()
+            };
+            match backend.complete(&request, &CancelToken::new()) {
+                Ok(completion) => finish_completion(&completion, context),
+                Err(error) => {
+                    eprintln!("request failed: {error}");
+                    std::process::exit(1);
+                }
+            }
+        };
+        let (answer, blind) = if args.no_model {
+            (None, None)
+        } else {
+            let answer = ask(&context);
+            let blind = plan.confirmation().and_then(ask);
+            (answer, blind)
+        };
+        let fix = plan
+            .finish(answer.as_deref(), blind.as_deref(), &context, 0, 0)
+            .map(|fix| (fix.label(), fix.new));
+        let outcome = match &fix {
+            Some((_, new)) if new.join("\n") == *original => "restored",
+            Some(_) => "other fix",
+            None => "no fix",
+        };
+        *tally.entry((slip, outcome)).or_default() += 1;
+        *totals.entry(slip).or_default() += 1;
+        if args.verbose || outcome == "other fix" {
+            println!(
+                "{} {}:{} [{}]\n    was:  {:?}\n    sent: {:?}\n    got:  {:?}\n    fix:  {:?}",
+                if outcome == "restored" { "✓" } else { "✗" },
+                file.path.display(),
+                line_index + 1,
+                slip.name(),
+                original.trim(),
+                spoilt.trim(),
+                answer.as_deref().unwrap_or("").trim(),
+                fix.as_ref()
+                    .map(|(label, new)| (label, new.join("⏎").trim().to_string())),
+            );
+        }
+    }
+    println!("\nfix task ({taken} lines)");
+    for (&slip, &total) in &totals {
+        let share = |outcome| {
+            100.0 * tally.get(&(slip, outcome)).copied().unwrap_or(0) as f64 / total as f64
+        };
+        println!(
+            "  {:<13} n={:<4} restored {:>5.1}%  other fix {:>5.1}%  no fix {:>5.1}%",
+            slip.name(),
+            total,
+            share("restored"),
+            share("other fix"),
+            share("no fix"),
+        );
+    }
 }
 
 fn print_spot(spot: &Spot, text: &str, result: &SpotResult) {

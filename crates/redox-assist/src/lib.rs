@@ -17,6 +17,7 @@ pub mod engine;
 pub mod error;
 pub mod exclude;
 pub mod fim;
+pub mod fix;
 pub mod http;
 pub mod models;
 pub mod postprocess;
@@ -36,6 +37,7 @@ pub use engine::{Assist, AssistStatus, RequestOutcome, SkipReason, Snapshot};
 pub use error::AssistError;
 pub use exclude::ExcludeList;
 pub use fim::FimTemplate;
+pub use fix::{Fix, FixKind, FixPlan, FixTarget, MAX_FIX_LINES, plan_fix};
 pub use http::Endpoint;
 pub use models::{DEFAULT_MODEL, MODELS, ModelSpec, ModelTier};
 pub use postprocess::{

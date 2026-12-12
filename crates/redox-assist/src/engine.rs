@@ -12,13 +12,14 @@ use std::time::{Duration, Instant};
 
 use redox_core::{Pos, TextBuffer};
 
-use crate::backend::{CompletionBackend, CompletionRequest, HttpBackend, Timings};
+use crate::backend::{Completion, CompletionBackend, CompletionRequest, HttpBackend, Timings};
 use crate::chunks::ChunkRing;
 use crate::config::AssistConfig;
 use crate::context::{ContextLimits, CursorContext, cache_key, cursor_context};
 use crate::error::AssistError;
 use crate::exclude::ExcludeList;
 use crate::fim::FimTemplate;
+use crate::fix::{Fix, FixPlan, FixTarget, plan_fix};
 use crate::http::Endpoint;
 use crate::models::{self, ModelSpec};
 use crate::postprocess::{finish_completion, fit_to_spaces};
@@ -95,6 +96,8 @@ enum Purpose {
     Warm,
     /// Caches the answer for a spot the cursor may reach next.
     Prefetch,
+    /// Rewrites lines; kept as a [`Fix`] if the answer is one.
+    Fix,
 }
 
 #[derive(Debug)]
@@ -106,6 +109,9 @@ struct InFlight {
     cache_key: u64,
     context: CursorContext,
     purpose: Purpose,
+    fix: Option<FixPlan>,
+    /// A fix's first answer, kept while its confirmation is asked.
+    fix_answer: Option<Option<String>>,
 }
 
 #[derive(Debug)]
@@ -121,6 +127,7 @@ pub struct Assist {
     worker: Option<AssistWorker>,
     server: Option<ManagedServer>,
     in_flight: Option<InFlight>,
+    ready_fix: Option<Fix>,
     next_id: u64,
     failure: Option<String>,
     last_timings: Option<Timings>,
@@ -155,6 +162,7 @@ impl Assist {
             worker: None,
             server: None,
             in_flight: None,
+            ready_fix: None,
             next_id: 0,
             failure: None,
             last_timings: None,
@@ -354,24 +362,81 @@ impl Assist {
         self.send(snapshot, Purpose::Prefetch)
     }
 
-    fn send(&mut self, snapshot: &Snapshot, purpose: Purpose) -> RequestOutcome {
+    /// Asks for `target`'s lines anew, and keeps the answer as a [`Fix`] if it
+    /// is one: collect it with [`Assist::take_fix`] after [`Assist::poll`].
+    /// Cancels any other request.
+    pub fn request_fix(&mut self, snapshot: &Snapshot, target: &FixTarget) -> RequestOutcome {
+        if let Some(skipped) = self.refusal(snapshot) {
+            return RequestOutcome::Skipped(skipped);
+        }
+        let path = display_path(snapshot.path.as_deref());
+        let Some((context, plan)) = plan_fix(&snapshot.buffer, &path, target, &self.limits) else {
+            return RequestOutcome::Skipped(SkipReason::NotHere);
+        };
+        let Some(worker) = &self.worker else {
+            return RequestOutcome::Skipped(SkipReason::NotReady);
+        };
+        self.last_used = Instant::now();
+        let id = self.next_id;
+        self.next_id += 1;
+        worker.submit(Job {
+            id,
+            request: CompletionRequest {
+                path,
+                context: context.clone(),
+                extras: if self.config.extra_context {
+                    self.ring.chunks()
+                } else {
+                    Vec::new()
+                },
+                n_predict: self.config.n_predict,
+                max_predict_ms: self.config.max_predict_ms,
+            },
+        });
+        self.ready_fix = None;
+        self.in_flight = Some(InFlight {
+            id,
+            buffer_key: snapshot.buffer_key,
+            version: snapshot.version,
+            anchor: snapshot.cursor,
+            cache_key: 0,
+            context,
+            purpose: Purpose::Fix,
+            fix: Some(plan),
+            fix_answer: None,
+        });
+        RequestOutcome::Sent
+    }
+
+    /// The fix the last [`Assist::request_fix`] found, once its answer has
+    /// been polled.
+    pub fn take_fix(&mut self) -> Option<Fix> {
+        self.ready_fix.take()
+    }
+
+    /// Why a request can't go out now, if it can't.
+    fn refusal(&mut self, snapshot: &Snapshot) -> Option<SkipReason> {
         if !self.config.enabled {
-            return RequestOutcome::Skipped(SkipReason::Disabled);
+            return Some(SkipReason::Disabled);
         }
         if self.asleep {
             // A failure is kept for status().
             let _ = self.start();
-            return RequestOutcome::Skipped(SkipReason::NotReady);
+            return Some(SkipReason::NotReady);
         }
         if !self.can_send() {
-            return RequestOutcome::Skipped(SkipReason::NotReady);
+            return Some(SkipReason::NotReady);
         }
-        if snapshot
+        snapshot
             .path
             .as_deref()
             .is_some_and(|path| self.exclude.matches(path))
-        {
-            return RequestOutcome::Skipped(SkipReason::Excluded);
+            .then_some(SkipReason::Excluded)
+    }
+
+    fn send(&mut self, snapshot: &Snapshot, purpose: Purpose) -> RequestOutcome {
+        if let Some(skipped) = self.refusal(snapshot) {
+            return RequestOutcome::Skipped(skipped);
         }
         let context =
             cursor_context(&snapshot.buffer, snapshot.cursor, &self.limits).or_else(|| {
@@ -417,7 +482,7 @@ impl Assist {
                     return RequestOutcome::Skipped(SkipReason::Known);
                 }
             }
-            Purpose::Warm => {}
+            Purpose::Warm | Purpose::Fix => {}
         }
         let Some(worker) = &self.worker else {
             return RequestOutcome::Skipped(SkipReason::NotReady);
@@ -450,6 +515,8 @@ impl Assist {
             cache_key: key,
             context,
             purpose,
+            fix: None,
+            fix_answer: None,
         });
         RequestOutcome::Sent
     }
@@ -486,6 +553,10 @@ impl Assist {
                     if in_flight.purpose == Purpose::Warm {
                         continue;
                     }
+                    if in_flight.fix.is_some() {
+                        self.fix_answered(in_flight, &completion);
+                        continue;
+                    }
                     let text = finish_completion(&completion, &in_flight.context);
                     // Remember "nothing" too, so this spot isn't asked again.
                     self.cache
@@ -508,6 +579,60 @@ impl Assist {
             }
         }
         ready
+    }
+
+    /// Takes a fix request's answer: sends the request that confirms typos
+    /// after the first answer, if the fix needs one, and otherwise makes the
+    /// fix.
+    fn fix_answered(&mut self, in_flight: InFlight, completion: &Completion) {
+        let answer = finish_completion(completion, &in_flight.context);
+        let confirm = in_flight
+            .fix_answer
+            .is_none()
+            .then(|| in_flight.fix.as_ref().and_then(FixPlan::confirmation))
+            .flatten()
+            .cloned();
+        if let (Some(blind), Some(plan), Some(worker)) =
+            (confirm, in_flight.fix.as_ref(), self.worker.as_ref())
+        {
+            let id = self.next_id;
+            self.next_id += 1;
+            worker.submit(Job {
+                id,
+                request: CompletionRequest {
+                    path: plan.path.clone(),
+                    context: blind.clone(),
+                    extras: if self.config.extra_context {
+                        self.ring.chunks()
+                    } else {
+                        Vec::new()
+                    },
+                    n_predict: self.config.n_predict,
+                    max_predict_ms: self.config.max_predict_ms,
+                },
+            });
+            self.in_flight = Some(InFlight {
+                id,
+                context: blind,
+                fix_answer: Some(answer),
+                ..in_flight
+            });
+            return;
+        }
+        let Some(plan) = &in_flight.fix else {
+            return;
+        };
+        let (first, blind) = match &in_flight.fix_answer {
+            Some(first) => (first.as_deref(), answer.as_deref()),
+            None => (answer.as_deref(), None),
+        };
+        self.ready_fix = plan.finish(
+            first,
+            blind,
+            &in_flight.context,
+            in_flight.buffer_key,
+            in_flight.version,
+        );
     }
 
     /// Cancels the request in flight, if any.
@@ -613,6 +738,7 @@ fn display_path(path: Option<&Path>) -> String {
 mod tests {
     use super::*;
     use crate::context::LineMode;
+    use crate::fix::FixKind;
     use crate::test_support::{Reply, ScriptedBackend};
     use std::thread;
 
@@ -777,6 +903,85 @@ mod tests {
         );
         assert_eq!(settle(&mut assist), None);
         assert_eq!(backend.seen()[0].n_predict, 0);
+    }
+
+    #[test]
+    fn a_typo_the_file_suggests_is_confirmed_by_a_second_request() {
+        // The first answer copies the typo; the blind one writes the word.
+        let (mut assist, backend) = started(vec![
+            Reply::Text("show(satte);"),
+            Reply::Text("show(state);"),
+        ]);
+        let snap = snapshot(
+            "fn main() {\n    let state = make();\n    show(satte);\n}\n",
+            Pos::new(2, 4),
+        );
+        let target = FixTarget {
+            lines: 2..3,
+            diagnostic: None,
+        };
+        assert_eq!(assist.request_fix(&snap, &target), RequestOutcome::Sent);
+        settle(&mut assist);
+        let fix = assist.take_fix().expect("a confirmed typo");
+        assert_eq!(fix.new, ["    show(state);"]);
+        let seen = backend.seen();
+        assert_eq!(seen.len(), 2);
+        assert!(
+            seen[0]
+                .context
+                .input_prefix
+                .contains("Fix typos and spacing: show(satte);")
+        );
+        assert!(
+            !seen[1].context.input_prefix.contains("satte"),
+            "the second is blind"
+        );
+    }
+
+    #[test]
+    fn a_fix_is_kept_only_when_the_rewrite_is_one() {
+        let (mut assist, backend) = started(vec![
+            Reply::Text("return total;"),
+            Reply::Text("total * 2;"),
+            Reply::Text("total * 2"),
+        ]);
+        let snap = snapshot(
+            "fn sum() -> u32 {\n    let total = 3;\n    retrun total;\n}\n",
+            Pos::new(2, 4),
+        );
+        let target = FixTarget {
+            lines: 2..3,
+            diagnostic: None,
+        };
+        assert_eq!(assist.request_fix(&snap, &target), RequestOutcome::Sent);
+        assert!(settle(&mut assist).is_none(), "a fix is no suggestion");
+        let fix = assist.take_fix().expect("a typo fix");
+        assert_eq!(fix.kind, FixKind::Typo);
+        assert_eq!(
+            (fix.start_line, fix.old.as_slice()),
+            (2, ["    retrun total;".to_string()].as_slice())
+        );
+        assert_eq!(fix.new, ["    return total;"]);
+        assert_eq!(backend.seen()[0].context.prompt, "    ");
+        assert!(assist.take_fix().is_none());
+
+        assist.request_fix(&snap, &target);
+        settle(&mut assist);
+        assert!(assist.take_fix().is_none(), "different code is no fix");
+
+        let diagnostic = FixTarget {
+            lines: 2..3,
+            diagnostic: Some("cannot find value `retrun`".to_string()),
+        };
+        assist.request_fix(&snap, &diagnostic);
+        settle(&mut assist);
+        assert_eq!(assist.take_fix().unwrap().kind, FixKind::Diagnostic);
+        assert!(
+            backend.seen()[2]
+                .context
+                .input_prefix
+                .contains("// FIXME: cannot find value")
+        );
     }
 
     #[test]

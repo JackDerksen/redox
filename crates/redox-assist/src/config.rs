@@ -40,6 +40,10 @@ pub struct AssistConfig {
     pub multiline: bool,
     /// The most lines one multi-line suggestion may span.
     pub max_lines: usize,
+    /// Offer fixes in normal mode: for spacing, typos and long lines in the
+    /// line just edited, on leaving insert mode, and for a diagnostic jumped
+    /// to from the diagnostics list. `:assist fix` asks either way.
+    pub fixes: bool,
     /// The most tokens one suggestion may generate.
     pub n_predict: u32,
     /// Generation time limit once the suggestion has passed its first line.
@@ -79,6 +83,7 @@ impl Default for AssistConfig {
             api: Api::Infill,
             debounce_ms: 100,
             multiline: true,
+            fixes: true,
             max_lines: 8,
             n_predict: 128,
             max_predict_ms: 1000,
