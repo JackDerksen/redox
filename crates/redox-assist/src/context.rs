@@ -62,13 +62,18 @@ pub struct CursorContext {
     /// Leading spaces and tabs on the cursor line.
     pub indent: usize,
     pub mode: LineMode,
+    /// Two or more spaces typed after code, just before the cursor. They are
+    /// left out of `prompt`, so the model chooses the spacing, and a
+    /// suggestion may replace them (see [`fit_to_spaces`](crate::fit_to_spaces)).
+    pub loose_spaces: String,
 }
 
 const ECHO_LINES: usize = 3;
 
 /// Builds the context for a suggestion at `cursor`, or `None` when the cursor
-/// is somewhere a suggestion would get in the way: in the middle of a word,
-/// or before code other than closing brackets and punctuation.
+/// is somewhere a suggestion would get in the way: right in front of a word or
+/// an opening bracket. In front of a closing bracket or punctuation is fine,
+/// whatever follows it, as inside `new(|) -> Self {`.
 pub fn cursor_context(
     buffer: &TextBuffer,
     cursor: Pos,
@@ -88,6 +93,12 @@ pub fn cursor_context(
     if !suffix_allows_suggestion(line_suffix) {
         return None;
     }
+    let typed = prompt.trim_end_matches(' ');
+    let (prompt, loose_spaces) = if prompt.len() - typed.len() >= 2 && !typed.trim().is_empty() {
+        (typed, &prompt[typed.len()..])
+    } else {
+        (prompt, "")
+    };
 
     let mut input_prefix = String::new();
     for index in cursor.line.saturating_sub(limits.prefix_lines)..cursor.line {
@@ -131,6 +142,7 @@ pub fn cursor_context(
         next_lines,
         indent: line.chars().take_while(|c| matches!(c, ' ' | '\t')).count(),
         mode,
+        loose_spaces: loose_spaces.to_string(),
     })
 }
 
@@ -145,14 +157,16 @@ pub fn cache_key(path: &str, context: &CursorContext) -> u64 {
     path.hash(&mut hasher);
     tail(&context.input_prefix, PREFIX_BYTES).hash(&mut hasher);
     context.prompt.hash(&mut hasher);
+    context.loose_spaces.hash(&mut hasher);
     head(&context.input_suffix, SUFFIX_BYTES).hash(&mut hasher);
     context.mode.max_lines().hash(&mut hasher);
     hasher.finish()
 }
 
-/// Text after the cursor that a suggestion can sit in front of.
+/// Text after the cursor that a suggestion can sit in front of: nothing,
+/// or anything that starts with a space, a closing bracket or punctuation.
 fn suffix_allows_suggestion(rest: &str) -> bool {
-    rest.chars().all(|c| {
+    rest.chars().next().is_none_or(|c| {
         c.is_whitespace()
             || matches!(
                 c,
@@ -238,6 +252,48 @@ mod tests {
         assert!(cursor_context(&text, Pos::new(0, 6), &limits(1)).is_none());
         assert!(cursor_context(&text, Pos::new(0, 12), &limits(1)).is_none());
         assert!(cursor_context(&text, Pos::new(0, 17), &limits(1)).is_some());
+    }
+
+    #[test]
+    fn suggests_in_front_of_closing_brackets_whatever_follows() {
+        let text = buffer("    fn new() -> Self {\n    if ok() {\n    run().unwrap();\n");
+        let inside_new = cursor_context(&text, Pos::new(0, 11), &limits(8)).unwrap();
+        assert_eq!(inside_new.prompt, "    fn new(");
+        assert_eq!(inside_new.line_suffix, ") -> Self {");
+        assert_eq!(inside_new.mode, LineMode::Single);
+        assert!(cursor_context(&text, Pos::new(1, 10), &limits(1)).is_some());
+        assert!(cursor_context(&text, Pos::new(2, 8), &limits(1)).is_some());
+        // In front of a call's name, or of the call itself.
+        assert!(cursor_context(&text, Pos::new(2, 4), &limits(1)).is_none());
+        assert!(cursor_context(&text, Pos::new(2, 7), &limits(1)).is_none());
+    }
+
+    #[test]
+    fn loose_spaces_after_code_are_left_out_of_the_prompt() {
+        let text = buffer("let x =   \n    \nlet y = \n");
+        let loose = cursor_context(&text, Pos::new(0, 10), &limits(1)).unwrap();
+        assert_eq!(loose.prompt, "let x =");
+        assert_eq!(loose.loose_spaces, "   ");
+        let indent = cursor_context(&text, Pos::new(1, 4), &limits(1)).unwrap();
+        assert_eq!(
+            (indent.prompt.as_str(), indent.loose_spaces.as_str()),
+            ("    ", "")
+        );
+        let one_space = cursor_context(&text, Pos::new(2, 8), &limits(1)).unwrap();
+        assert_eq!(
+            (one_space.prompt.as_str(), one_space.loose_spaces.as_str()),
+            ("let y = ", "")
+        );
+        assert_ne!(
+            cache_key("a.rs", &loose),
+            cache_key(
+                "a.rs",
+                &CursorContext {
+                    loose_spaces: " ".to_string(),
+                    ..loose.clone()
+                }
+            )
+        );
     }
 
     #[test]

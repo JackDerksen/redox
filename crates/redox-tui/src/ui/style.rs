@@ -1119,6 +1119,8 @@ pub struct UiStyle {
     pub completion_match: TextStyle,
     pub completion_keyword: TextStyle,
     pub completion_ghost: TextStyle,
+    /// Text an inline suggestion replaces when accepted.
+    pub completion_deleted: TextStyle,
     pub text_formatting: bool,
     pub dashboard: DashboardStyle,
     pub editor_text: TextStyle,
@@ -1178,6 +1180,7 @@ impl UiStyle {
     pub fn from_theme(theme: BaseTheme) -> Self {
         Self {
             completion_ghost: TextStyle::new(theme.dark_gray, theme.bg),
+            completion_deleted: TextStyle::new(theme.red, theme.bg),
             completion_keyword: TextStyle::new(theme.white, theme.bg),
             completion_match: TextStyle::new(theme.orange, theme.bg).underlined(),
             gutter_line_number: TextStyle::new(theme.dark_gray, theme.bg),
@@ -1573,6 +1576,7 @@ impl UiStyle {
             ("dashboard.logo_white", &mut self.dashboard.logo_white),
             ("dashboard.logo_blue", &mut self.dashboard.logo_blue),
             ("completion.ghost", &mut self.completion_ghost),
+            ("completion.deleted", &mut self.completion_deleted),
             ("completion.keyword", &mut self.completion_keyword),
             ("completion.match_highlight", &mut self.completion_match),
             ("gutter.line_number", &mut self.gutter_line_number),

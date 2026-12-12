@@ -124,6 +124,7 @@ mod tests {
             next_lines: vec!["}".to_string()],
             indent: 4,
             mode: LineMode::Single,
+            loose_spaces: String::new(),
         }
     }
 

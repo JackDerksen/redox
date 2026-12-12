@@ -367,6 +367,7 @@ mod tests {
                 next_lines: vec!["}".to_string()],
                 indent: 4,
                 mode,
+                loose_spaces: String::new(),
             },
             extras: vec![ExtraChunk {
                 filename: "src/lib.rs".to_string(),

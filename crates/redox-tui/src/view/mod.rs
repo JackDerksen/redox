@@ -744,6 +744,13 @@ fn draw_assist_preview(
         last.push_str(&format!("… +{hidden} line{plural}"));
     }
     draw_completion_preview_at(state, style, background_style, window, context, &preview)?;
+    // Spaces the suggestion replaces sit just left of the cursor.
+    let replaced = state.assist_replaced() as u16;
+    for x in context.x.saturating_sub(replaced)..context.x {
+        if x >= context.content_x {
+            window.write_str_styled(context.y, x, "·", style.completion_deleted.into())?;
+        }
+    }
 
     // The view scrolls and clips each line the way the code around it is.
     let mut text_area = WindowView {

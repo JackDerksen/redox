@@ -160,6 +160,7 @@ mod tests {
                     next_lines: Vec::new(),
                     indent: 0,
                     mode: LineMode::Single,
+                    loose_spaces: String::new(),
                 },
                 extras: Vec::new(),
                 n_predict: 8,

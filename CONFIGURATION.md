@@ -417,10 +417,15 @@ idle_shutdown_secs = 0               # Stop the server after this long idle; 0 k
 exclude = [".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "id_rsa*", "id_ed25519*", ".netrc", ".npmrc", "**/secrets/**"]
 ```
 
-Suggestions appear only where the cursor is not inside a word, and when the
-rest of the line is empty or only closing brackets, quotes and punctuation.
-Typing the characters a suggestion predicted keeps it on screen; typing anything
-else asks again once you pause. Suggestions are hidden while the completion popup
+Suggestions appear where the rest of the line is empty or starts with a space,
+a closing bracket, a quote or punctuation, so inside the parentheses of
+`fn new() -> Self {` works, but not right in front of a word or an opening
+bracket. Typing the characters a suggestion predicted keeps it on screen; typing
+anything else asks again once you pause.
+
+When two or more spaces come before the cursor, the model chooses the spacing
+itself. If it wants fewer, the spaces it drops show as red dots, and accepting
+deletes them along with inserting the suggestion; one undo brings them back. Suggestions are hidden while the completion popup
 is open or a snippet is active, because `Tab` and `Enter` belong to them then.
 Close the popup with `ctrl+e` to see the suggestion.
 
@@ -1073,8 +1078,8 @@ it.
   "Quick fixes"), `popup.marker` (the bar beside the selected row of a focused
   list, and the star on a preferred quick fix), `popup.scrollbar` (the thumb
   drawn over a popup's right border when its list or text overflows)
-- Completion: `completion.ghost`, `completion.keyword`,
-  `completion.match_highlight`
+- Completion: `completion.ghost`, `completion.deleted` (spaces an inline
+  suggestion replaces), `completion.keyword`, `completion.match_highlight`
 - Dashboard: `dashboard.text`, `dashboard.selected`, `dashboard.hotkey`,
   `dashboard.version`, `dashboard.icon`, `dashboard.logo_red`,
   `dashboard.logo_white`, `dashboard.logo_blue`

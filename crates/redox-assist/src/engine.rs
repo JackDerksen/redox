@@ -21,7 +21,7 @@ use crate::exclude::ExcludeList;
 use crate::fim::FimTemplate;
 use crate::http::Endpoint;
 use crate::models::{self, ModelSpec};
-use crate::postprocess::finish_completion;
+use crate::postprocess::{finish_completion, fit_to_spaces};
 use crate::server::{ManagedServer, ModelSource, ServerLaunch, ServerState};
 use crate::suggestion::{Suggestion, SuggestionCache};
 use crate::worker::{AssistWorker, Job};
@@ -393,11 +393,12 @@ impl Assist {
                     if text.is_empty() {
                         return RequestOutcome::Skipped(SkipReason::NothingToSuggest);
                     }
-                    return RequestOutcome::Cached(Suggestion::new(
+                    return RequestOutcome::Cached(placed(
+                        &text,
+                        &context,
                         snapshot.buffer_key,
                         snapshot.version,
                         snapshot.cursor,
-                        text,
                     ));
                 }
                 if let Some(in_flight) = self.in_flight.as_mut()
@@ -493,11 +494,12 @@ impl Assist {
                         continue;
                     }
                     ready = text.map(|text| {
-                        Suggestion::new(
+                        placed(
+                            &text,
+                            &in_flight.context,
                             in_flight.buffer_key,
                             in_flight.version,
                             in_flight.anchor,
-                            text,
                         )
                     });
                 }
@@ -585,6 +587,19 @@ impl Drop for Assist {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// A suggestion from a cleaned answer, replacing whatever loose spaces before
+/// the cursor the answer didn't keep.
+fn placed(
+    text: &str,
+    context: &CursorContext,
+    buffer_key: u64,
+    version: u64,
+    anchor: Pos,
+) -> Suggestion {
+    let (text, replaced) = fit_to_spaces(text, &context.loose_spaces);
+    Suggestion::new(buffer_key, version, anchor, text).replacing(replaced)
 }
 
 fn display_path(path: Option<&Path>) -> String {
@@ -762,6 +777,24 @@ mod tests {
         );
         assert_eq!(settle(&mut assist), None);
         assert_eq!(backend.seen()[0].n_predict, 0);
+    }
+
+    #[test]
+    fn an_answer_with_other_spacing_replaces_loose_spaces() {
+        let (mut assist, backend) = started(vec![Reply::Text(" 42;"), Reply::Text("  // ok")]);
+        let snap = snapshot("let x =   \nfoo();  \n", Pos::new(0, 10));
+        assist.request(&snap);
+        let suggestion = settle(&mut assist).unwrap();
+        assert_eq!(backend.seen()[0].context.prompt, "let x =");
+        assert_eq!((suggestion.text(), suggestion.replaced()), ("42;", 2));
+        let RequestOutcome::Cached(cached) = assist.request(&snap) else {
+            panic!("cached");
+        };
+        assert_eq!(cached.replaced(), 2);
+
+        assist.request(&snapshot("let x =   \nfoo();  \n", Pos::new(1, 8)));
+        let kept = settle(&mut assist).unwrap();
+        assert_eq!((kept.text(), kept.replaced()), ("// ok", 0));
     }
 
     #[test]

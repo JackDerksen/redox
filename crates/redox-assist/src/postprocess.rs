@@ -38,13 +38,15 @@ pub fn clean_completion(raw: &str, context: &CursorContext) -> Option<String> {
         lines.pop();
     }
 
-    // Don't repeat closing text that already follows the cursor.
+    // Don't repeat text that already follows the cursor.
     let rest = context.line_suffix.trim();
     if !rest.is_empty()
         && let [only] = lines.as_mut_slice()
-        && let Some(kept) = only.strip_suffix(rest)
     {
-        *only = kept.trim_end().to_string();
+        let kept = only.len() - overlap_with_rest(only, rest);
+        only.truncate(kept);
+        let trimmed = only.trim_end().len();
+        only.truncate(trimmed);
     }
 
     let text = lines.join("\n");
@@ -53,6 +55,43 @@ pub fn clean_completion(raw: &str, context: &CursorContext) -> Option<String> {
         return None;
     }
     Some(text)
+}
+
+/// How many bytes at the end of `line` repeat the start of `rest`, the code
+/// after the cursor.
+///
+/// All of `rest` repeated always counts. Otherwise the repeat must start with
+/// a closing bracket the answer never opened: after `push(` with `);` to
+/// follow, the `);` of `x);` repeats it, but the `)` of `f()` closes `f(`.
+fn overlap_with_rest(line: &str, rest: &str) -> usize {
+    if line.ends_with(rest) {
+        return rest.len();
+    }
+    let mut open = Vec::new();
+    let mut unopened = Vec::new();
+    for (index, c) in line.char_indices() {
+        match c {
+            '(' | '[' | '{' => open.push(c),
+            ')' | ']' | '}' if open.pop().is_none() => unopened.push(index),
+            _ => {}
+        }
+    }
+    unopened
+        .into_iter()
+        .find(|&start| rest.starts_with(&line[start..]))
+        .map_or(0, |start| line.len() - start)
+}
+
+/// Where a cleaned answer goes when the context left loose spaces out of the
+/// prompt: the text to insert at the cursor, and how many of the spaces just
+/// before the cursor it replaces. The spaces the answer starts with are kept.
+pub fn fit_to_spaces(text: &str, loose_spaces: &str) -> (String, usize) {
+    let kept = text
+        .bytes()
+        .zip(loose_spaces.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    (text[kept..].to_string(), loose_spaces.len() - kept)
 }
 
 /// Drops the last line of an answer the server cut off at a limit.
@@ -113,10 +152,33 @@ mod tests {
             next_lines: next.iter().map(|line| line.to_string()).collect(),
             indent,
             mode,
+            loose_spaces: String::new(),
         }
     }
 
     const MULTI: LineMode = LineMode::Multi { max_lines: 8 };
+
+    #[test]
+    fn repeats_of_the_code_after_the_cursor_are_dropped() {
+        let ctx = context(") -> Self {", &[], 0, LineMode::Single);
+        let clean = |raw| clean_completion(raw, &ctx);
+        assert_eq!(clean("x: u32) -> Self {").as_deref(), Some("x: u32"));
+        assert_eq!(clean("x: u32)").as_deref(), Some("x: u32"));
+        assert_eq!(clean("x: u32) -> Self").as_deref(), Some("x: u32"));
+        assert_eq!(clean("f()").as_deref(), Some("f()"), "closes its own call");
+        assert_eq!(clean("f())").as_deref(), Some("f()"));
+        let ctx = context(");", &[], 0, LineMode::Single);
+        assert_eq!(clean_completion("a, b);", &ctx).as_deref(), Some("a, b"));
+        assert_eq!(clean_completion(")", &ctx), None);
+    }
+
+    #[test]
+    fn an_answer_keeps_the_loose_spaces_it_starts_with_and_replaces_the_rest() {
+        assert_eq!(fit_to_spaces(" 42;", "   "), ("42;".to_string(), 2));
+        assert_eq!(fit_to_spaces("42;", "  "), ("42;".to_string(), 2));
+        assert_eq!(fit_to_spaces("  // done", "  "), ("// done".to_string(), 0));
+        assert_eq!(fit_to_spaces("42;", ""), ("42;".to_string(), 0));
+    }
 
     #[test]
     fn single_line_keeps_only_the_first_line() {

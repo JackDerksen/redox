@@ -249,8 +249,13 @@ impl EditorState {
             suggestion.anchor,
             suggestion.text().to_string(),
         );
+        let start = Pos::new(
+            anchor.line,
+            anchor.col.saturating_sub(suggestion.replaced()),
+        );
         let mut snapshot = self.assist_snapshot(active, version, anchor);
-        snapshot.cursor = snapshot.buffer.insert(anchor, &text);
+        snapshot.buffer.delete_range(start, anchor);
+        snapshot.cursor = snapshot.buffer.insert(start, &text);
         if let Some(engine) = self.assist.engine.as_mut() {
             engine.prefetch(&snapshot);
         }
@@ -432,6 +437,7 @@ impl EditorState {
         let Some(suggestion) = self.assist.suggestion.as_mut() else {
             return false;
         };
+        let replaced = suggestion.replaced();
         let text = match part {
             AcceptPart::All => suggestion.take_all(),
             AcceptPart::Word => suggestion.take_word(),
@@ -444,10 +450,48 @@ impl EditorState {
         if text.is_empty() {
             return false;
         }
-        self.insert_text_at_cursor(&text, viewport_width_cells, text_vh, true);
+        if replaced == 0 {
+            self.insert_text_at_cursor(&text, viewport_width_cells, text_vh, true);
+        } else {
+            self.replace_before_cursor(replaced, &text, viewport_width_cells, text_vh);
+        }
         self.close_completion();
         self.follow_assist_edit();
         true
+    }
+
+    /// Replaces the `replaced` characters before the cursor with `text`, as
+    /// one step to undo.
+    fn replace_before_cursor(
+        &mut self,
+        replaced: usize,
+        text: &str,
+        viewport_width_cells: usize,
+        text_vh: usize,
+    ) {
+        let before = self.capture_active_insert_coalesced_checkpoint();
+        let active_id = self.session.active_id();
+        let view = self.views.entry(active_id).or_default();
+        let cursor = view.cursor.cursor;
+        let start = Pos::new(cursor.line, cursor.col.saturating_sub(replaced));
+        let buffer = self.session.active_buffer_mut();
+        buffer.delete_range(start, cursor);
+        view.cursor.cursor = buffer.insert(start, text);
+        view.cursor
+            .reconcile_after_edit(buffer, viewport_width_cells, text_vh);
+        if text.contains('\n') {
+            self.refresh_active_indentation();
+        }
+        self.invalidate_active_render_caches();
+        let _ = self.record_active_undo_if_changed(before);
+        let _ = self.session.recompute_active_dirty();
+    }
+
+    /// How many characters before the cursor accepting the suggestion
+    /// replaces; the preview marks them.
+    pub(crate) fn assist_replaced(&self) -> usize {
+        self.visible_assist_suggestion()
+            .map_or(0, Suggestion::replaced)
     }
 
     /// Notes whether typing `typed` can follow the suggestion, before the
@@ -912,6 +956,49 @@ mod tests {
         state.update_assist(later + WARM_DELAY);
         settle(&mut state);
         assert_eq!(model.requests(), 2);
+    }
+
+    #[test]
+    fn suggests_inside_parentheses_with_code_after_them() {
+        let model = FakeModel::new(&["value: u32) -> Self {"]);
+        let mut state = editor("fn new() -> Self {\n}\n", &model);
+        press(&mut state, InputAction::SetMode(EditorMode::Insert));
+        move_cursor(&mut state, Pos::new(0, 7));
+        settle(&mut state);
+        assert_eq!(ghost(&state).as_deref(), Some("value: u32"));
+        press(&mut state, InputAction::SnippetNext);
+        assert_eq!(line(&state, 0), "fn new(value: u32) -> Self {");
+    }
+
+    #[test]
+    fn accepting_replaces_loose_spaces_the_model_spaced_differently() {
+        let model = FakeModel::new(&[" 42;"]);
+        let mut state = editor("let x =   \n", &model);
+        press(
+            &mut state,
+            InputAction::EnterInsert(crate::input::InsertKind::AppendLineEnd),
+        );
+        settle(&mut state);
+        assert_eq!(ghost(&state).as_deref(), Some("42;"));
+        assert_eq!(state.assist_replaced(), 2);
+        let window = draw(&mut state, 40, 6);
+        let (row, _) = row_with(&window, 6, "let x =");
+        assert!(
+            window.row_text(row).contains("let x = ··42;"),
+            "{}",
+            window.row_text(row)
+        );
+
+        press(&mut state, InputAction::SnippetNext);
+        assert_eq!(line(&state, 0), "let x = 42;");
+        assert_eq!(state.active_cursor_pos(), Pos::new(0, 11));
+        press(&mut state, InputAction::SetMode(EditorMode::Normal));
+        press(&mut state, InputAction::Undo);
+        assert_eq!(
+            line(&state, 0),
+            "let x =   ",
+            "one undo restores the spaces"
+        );
     }
 
     #[test]

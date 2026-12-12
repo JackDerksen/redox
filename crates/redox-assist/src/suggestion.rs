@@ -4,7 +4,8 @@ use std::collections::VecDeque;
 
 use redox_core::Pos;
 
-/// Text proposed for insertion at `anchor`.
+/// Text proposed for insertion at `anchor`, perhaps replacing a few
+/// characters just before it (see [`Suggestion::replaced`]).
 ///
 /// `buffer_key`, `version` and `anchor` say where it applies. The frontend
 /// updates `version` after its own edits (typing through, partial accepts),
@@ -15,6 +16,7 @@ pub struct Suggestion {
     pub version: u64,
     pub anchor: Pos,
     text: String,
+    replaced: usize,
 }
 
 /// What typing one character did to a suggestion.
@@ -35,7 +37,21 @@ impl Suggestion {
             version,
             anchor,
             text,
+            replaced: 0,
         }
+    }
+
+    /// The same suggestion, replacing the `replaced` characters before
+    /// `anchor` on its line.
+    pub fn replacing(self, replaced: usize) -> Self {
+        Self { replaced, ..self }
+    }
+
+    /// How many characters just before `anchor`, on its line, accepting
+    /// deletes before inserting: loose spaces where the model chose other
+    /// spacing. The first accept, whole or partial, takes them.
+    pub fn replaced(&self) -> usize {
+        self.replaced
     }
 
     /// The text still to insert.
@@ -64,10 +80,11 @@ impl Suggestion {
     /// Consumes `typed` if it is the suggestion's next character.
     ///
     /// A newline always diverges: auto-indent makes the text after it
-    /// unpredictable.
+    /// unpredictable. So does any typing while characters before the cursor
+    /// are to be replaced: typing keeps them.
     pub fn type_through(&mut self, typed: char) -> TypeThrough {
         match self.text.chars().next() {
-            Some(next) if next == typed && typed != '\n' => {
+            Some(next) if next == typed && typed != '\n' && self.replaced == 0 => {
                 self.text.drain(..next.len_utf8());
                 self.anchor.col += 1;
                 if self.text.is_empty() {
@@ -96,6 +113,8 @@ impl Suggestion {
     }
 
     fn take(&mut self, end: usize) -> String {
+        self.anchor.col = self.anchor.col.saturating_sub(self.replaced);
+        self.replaced = 0;
         let taken: String = self.text.drain(..end).collect();
         for c in taken.chars() {
             if c == '\n' {
@@ -186,6 +205,21 @@ impl SuggestionCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replaced_spaces_go_with_the_first_accept_and_stop_type_through() {
+        let mut suggestion = Suggestion::new(1, 1, Pos::new(0, 10), "42;".to_string()).replacing(2);
+        assert_eq!(suggestion.clone().type_through('4'), TypeThrough::Diverged);
+        assert_eq!(suggestion.replaced(), 2);
+        assert_eq!(suggestion.take_word(), "42");
+        assert_eq!(suggestion.replaced(), 0);
+        assert_eq!(
+            suggestion.anchor,
+            Pos::new(0, 10),
+            "8, then the two characters taken"
+        );
+        assert_eq!(suggestion.type_through(';'), TypeThrough::Finished);
+    }
 
     fn suggestion(text: &str) -> Suggestion {
         Suggestion::new(1, 7, Pos::new(3, 4), text.to_string())
