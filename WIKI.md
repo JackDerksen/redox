@@ -125,6 +125,7 @@ line.
 | `:assist restart` | Restart the model server, for example after it exits. |
 | `:assist model` / `:assist model <id>` | List the models with their sizes and whether each is downloaded, or switch to one for this session. |
 | `:assist multiline` / `:assist multiline on` / `:assist multiline off` | Switch between suggestions of several lines and of one line, for this session. |
+| `:assist fix` | Look for a fix to the cursor line: its diagnostic if it has one, otherwise spacing, typos and length. |
 
 Command and subcommand completions appear as ghost text at the end of the input,
 regardless of cursor position. Press `Tab` from anywhere in the input to accept
@@ -468,11 +469,18 @@ memory needs, and options.
 | `alt+right` | Accept the suggestion's next word. |
 | `ctrl+alt+right` | Accept the rest of the suggestion's line, then its next line each time after. |
 | Typing the suggested text | Keep the rest of the suggestion on screen. |
+| `tab` in normal mode | Apply the fix on screen. |
 
 On an empty line a suggestion may run to several lines. They show under the
 cursor and push the code below down until you accept or dismiss them.
 `:assist multiline off` keeps suggestions to one line.
 Suggestions stay hidden while the completion popup is open; `ctrl+e` closes it.
+
+On leaving insert mode, Redox looks over the line you edited, and after
+`Enter` in the diagnostics list, the line you jumped to. If it finds a spacing
+slip, a typo, a line too long for the file or a fix for the diagnostic, the
+fixed lines show under the old ones with the changes in red and green; `tab`
+applies the fix.
 The status bar shows an icon while suggestions are on. It is dim while the model
 loads and takes the error colour if the server failed. Repeating an edit with `.` or a macro inserts the
 text you accepted without asking the model again.

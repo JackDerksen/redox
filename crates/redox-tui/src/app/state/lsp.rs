@@ -1299,6 +1299,7 @@ impl EditorState {
         });
         self.close_diagnostics_popup();
         self.start_jump_highlight(text_vh);
+        self.queue_assist_fix(target.line, false);
     }
 
     pub(super) fn diagnostics_popup_open_selected(&mut self) {
@@ -1922,6 +1923,39 @@ impl EditorState {
                 message: diagnostic.message,
             })
             .collect()
+    }
+
+    /// The most severe diagnostic on `line` of the active buffer, for a fix
+    /// to answer.
+    pub(super) fn assist_diagnostic_on_line(&self, line: usize) -> Option<String> {
+        self.current_diagnostic_popup_entries()
+            .into_iter()
+            .find(|entry| entry.line == line)
+            .map(|entry| entry.message)
+    }
+
+    /// Stores an error on `line` of the active buffer, which needs a path.
+    #[cfg(test)]
+    pub(crate) fn insert_test_diagnostic(&mut self, line: usize, message: &str) {
+        let path = self.session.active_meta().path.clone().expect("a path");
+        self.lsp.diagnostics.insert(
+            file_uri(&path).expect("a file URI"),
+            vec![StoredDiagnostics {
+                source: DiagnosticSource::Lint(LintSource {
+                    kind: LintRunnerKind::Clippy,
+                    root: path.parent().map(Path::to_path_buf).unwrap_or_default(),
+                }),
+                items: vec![StoredDiagnostic {
+                    severity: DiagnosticSeverity::Error,
+                    message: message.to_string(),
+                    start_line: line,
+                    end_line: line,
+                    start_utf16: 0,
+                    end_utf16: 1,
+                    related_information: Vec::new(),
+                }],
+            }],
+        );
     }
 
     fn diagnostic_entry_under_cursor(&self) -> Option<DiagnosticsPopupEntry> {

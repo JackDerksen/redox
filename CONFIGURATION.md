@@ -405,6 +405,7 @@ api = "infill"                       # "infill", "completion", or "openai"
 debounce_ms = 100                    # Pause in typing before asking
 multiline = true                     # Suggest several lines at once on an empty line
 max_lines = 8                        # Most lines one suggestion may span
+fixes = true                         # Offer fixes for the edited line and diagnostics in normal mode
 n_predict = 128                      # Most tokens per suggestion
 max_predict_ms = 1000                # Time limit once the first line is done
 request_timeout_ms = 30000
@@ -444,6 +445,34 @@ either limit ends at its last whole line. Set `multiline = false` to keep every
 suggestion on the cursor line, or use `:assist multiline` to switch for the
 current session.
 
+### Fixes
+
+With `fixes` on, leaving insert mode looks over the line you just edited: the
+cursor line, or the edited line nearest it. Jumping to a diagnostic with
+`Enter` in the diagnostics list does the same for that line, telling the model
+what the diagnostic says. `:assist fix` looks at the cursor line at any time,
+and works with `fixes` off.
+
+A fix only ever corrects:
+
+- Spacing between tokens, never inside strings, and never in a way that joins
+  two words or two operators.
+- A misspelt word or two. The model reads the line and writes it again, and
+  Redox keeps only the corrected words, not anything else it changed. A word
+  used nowhere else in the file but a letter or two from one that is counts
+  too, if the model, asked again without seeing the line, writes that word.
+- A line wider than the rest of the file, broken inside its brackets. The
+  width is the narrowest of 80, 88, 100 and 120 columns that the surrounding
+  lines fit in, and at least 100 for Rust, 88 for Python and 80 for other
+  languages. Go, TOML and files with lines past 120 columns are never wrapped.
+- The diagnostic it was asked about. Here the model's rewrite replaces the
+  line, so check it before accepting.
+
+In normal mode the characters a fix removes turn red, and the fixed lines show
+under the old ones in grey with what they add in green, followed by a note
+such as `⇥ fix typo`. `Tab` applies the fix as one change that one undo
+reverts. Moving off the lines, editing, or leaving normal mode drops it.
+
 While a suggestion shows, Redox asks for the one after it, so after `Tab` the
 next suggestion usually appears at once. When the cursor rests outside insert
 mode in a file it hasn't sent lately, Redox sends the code there for the server
@@ -472,7 +501,8 @@ cannot reach it through localhost. It sends no key to a server you run
 yourself, so start that one without `--api-key`.
 
 `:assist on`, `:assist off`, `:assist toggle`, `:assist model` and
-`:assist multiline` change suggestions for the current session only. `:config reload` restarts the server only when `[assist]`
+`:assist multiline` change suggestions for the current session only.
+`:assist fix` asks for a fix to the cursor line. `:config reload` restarts the server only when `[assist]`
 has changed.
 
 ## Which-key
@@ -896,7 +926,7 @@ with its own which-key description.
 | Editing and clipboard | `delete_char`, `toggle_comments`, `yank`, `delete`, `paste`, `paste_before`, `yank_system`, `paste_system` |
 | Splits | `split_horizontal`, `split_vertical`, `close_split`, `focus_left`, `focus_down`, `focus_up`, `focus_right` |
 | Completion | `completion_next`, `completion_previous`, `completion_accept`, `completion_cancel` |
-| Inline suggestions | `suggestion_accept` (`Tab`: next snippet field, the suggestion, or a tab), `suggestion_accept_word`, `suggestion_accept_line` |
+| Inline suggestions | `suggestion_accept` (`Tab`: next snippet field, the suggestion, or a tab), `suggestion_accept_word`, `suggestion_accept_line`, `suggestion_apply_fix` (`Tab` in normal mode) |
 | Finder | `finder_next`, `finder_previous`, `finder_open`, `finder_cancel` |
 | Surfaces | `surface_open`, `surface_parent` |
 | Pinboard | `pin_next`, `pin_previous`, `pin_open`, `pin_assign`, `pin_delete` |
@@ -1078,8 +1108,9 @@ it.
   "Quick fixes"), `popup.marker` (the bar beside the selected row of a focused
   list, and the star on a preferred quick fix), `popup.scrollbar` (the thumb
   drawn over a popup's right border when its list or text overflows)
-- Completion: `completion.ghost`, `completion.deleted` (spaces an inline
-  suggestion replaces), `completion.keyword`, `completion.match_highlight`
+- Completion: `completion.ghost`, `completion.deleted` (text an inline
+  suggestion or fix removes), `completion.added` (text a fix adds),
+  `completion.keyword`, `completion.match_highlight`
 - Dashboard: `dashboard.text`, `dashboard.selected`, `dashboard.hotkey`,
   `dashboard.version`, `dashboard.icon`, `dashboard.logo_red`,
   `dashboard.logo_white`, `dashboard.logo_blue`

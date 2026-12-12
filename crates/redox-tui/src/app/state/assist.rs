@@ -6,10 +6,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use redox_assist::{
-    Assist, AssistConfig, AssistStatus, RequestOutcome, SkipReason, Snapshot, Suggestion,
-    TypeThrough,
+    Assist, AssistConfig, AssistStatus, Fix, FixKind, FixTarget, RequestOutcome, SkipReason,
+    Snapshot, Suggestion, TypeThrough,
 };
-use redox_core::{BufferId, BufferKind, BufferLoadPhase, Pos};
+use redox_core::{BufferId, BufferKind, BufferLoadPhase, Pos, TextBuffer};
 
 use super::lsp::CompletionPreview;
 use super::{EditorMode, EditorState, StatusMessageStyle, status_key};
@@ -20,6 +20,10 @@ const STARTING_POLL_INTERVAL: Duration = Duration::from_millis(250);
 /// How long the cursor rests outside insert mode before the server is sent
 /// its surroundings to cache, so the first suggestion there is quick.
 const WARM_DELAY: Duration = Duration::from_millis(400);
+
+/// Buffers longer than this are not compared line by line on leaving insert
+/// mode; the cursor line is reviewed.
+const REVIEW_SCAN_LINES: usize = 20_000;
 
 /// Lines the cursor may move before the server needs warming up again. The
 /// server reuses its cache across smaller moves by itself, so warming up
@@ -47,6 +51,35 @@ pub(super) struct AssistState {
     warm_at: Option<Instant>,
     /// Where the server was last warmed up.
     warmed: Option<Rest>,
+    /// The fix on screen in normal mode.
+    fix: Option<ShownFix>,
+    /// Lines to ask a fix for on the next update, and whether `:assist fix`
+    /// asked, which reports finding none.
+    fix_due: Option<(FixTarget, bool)>,
+    /// A fix request in flight that `:assist fix` asked for.
+    fix_asked: bool,
+    /// The buffer as insert mode found it, to see which lines were edited.
+    insert_start: Option<(BufferId, TextBuffer)>,
+}
+
+/// A fix, which characters of its old and new lines differ, and what it
+/// does.
+#[derive(Debug)]
+struct ShownFix {
+    fix: Fix,
+    removed: Vec<Vec<bool>>,
+    added: Vec<Vec<bool>>,
+    label: String,
+}
+
+/// What the view needs to draw a fix.
+pub(crate) struct AssistFixView<'a> {
+    pub(crate) start_line: usize,
+    pub(crate) old: &'a [String],
+    pub(crate) new: &'a [String],
+    pub(crate) removed: &'a [Vec<bool>],
+    pub(crate) added: &'a [Vec<bool>],
+    pub(crate) label: &'a str,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,10 +153,23 @@ impl EditorState {
         let status = engine.status();
         let became_ready = status == AssistStatus::Ready
             && self.assist.status.as_ref() != Some(&AssistStatus::Ready);
-        if let Some(suggestion) = engine.poll() {
+        let polled = engine.poll();
+        let fix = engine.take_fix();
+        // Nothing in flight means the fix `:assist fix` asked for has answered.
+        let fix_answered = self.assist.fix_asked && !engine.is_busy();
+        if fix_answered {
+            self.assist.fix_asked = false;
+        }
+        if let Some(suggestion) = polled {
             self.assist.suggestion = Some(suggestion);
             self.request_redraw();
             self.prefetch_assist();
+        }
+        if fix_answered && fix.is_none() {
+            self.set_status("inline suggestions: no fix found here");
+        }
+        if let Some(fix) = fix {
+            self.show_assist_fix(fix);
         }
         if self.assist.status.as_ref() != Some(&status) {
             self.assist.status = Some(status);
@@ -137,6 +183,8 @@ impl EditorState {
             return;
         }
         self.observe_assist_focus();
+        self.review_after_insert();
+        self.update_assist_fix();
 
         let spot = self.assist_spot();
         if self
@@ -175,6 +223,204 @@ impl EditorState {
             self.request_assist(spot);
         }
         self.warm_assist_at_rest(now);
+    }
+
+    /// Notes the buffer on entering insert mode, and on leaving it for normal
+    /// mode, asks for a fix to the line edited in between, or the edited line
+    /// nearest the cursor.
+    fn review_after_insert(&mut self) {
+        let in_insert = self.mode == EditorMode::Insert;
+        let active = self.session.active_id();
+        match (&self.assist.insert_start, in_insert) {
+            (None, true) => {
+                self.assist.insert_start = Some((active, self.session.active_buffer().clone()));
+            }
+            (Some(_), false) => {
+                let Some((buffer_id, before)) = self.assist.insert_start.take() else {
+                    return;
+                };
+                let fixes = self
+                    .assist
+                    .engine
+                    .as_ref()
+                    .is_some_and(|engine| engine.config().fixes);
+                if !fixes || self.mode != EditorMode::Normal || buffer_id != active {
+                    return;
+                }
+                let after = self.session.active_buffer();
+                let cursor_line = self.active_cursor_pos().line;
+                if let Some(line) = review_line(&before, after, cursor_line)
+                    && !after.line_string(line).trim().is_empty()
+                {
+                    self.assist.fix_due = Some((
+                        FixTarget {
+                            lines: line..line + 1,
+                            diagnostic: None,
+                        },
+                        false,
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Drops a fix that no longer applies, and sends a fix request that is
+    /// due.
+    fn update_assist_fix(&mut self) {
+        if self
+            .assist
+            .fix
+            .as_ref()
+            .is_some_and(|shown| !self.assist_fix_applies(&shown.fix))
+        {
+            self.assist.fix = None;
+            self.request_redraw();
+        }
+        if self.mode != EditorMode::Normal {
+            return;
+        }
+        let Some((target, asked)) = self.assist.fix_due.take() else {
+            return;
+        };
+        let active = self.session.active_id();
+        if self
+            .session
+            .meta(active)
+            .is_none_or(|meta| meta.kind != BufferKind::File)
+        {
+            return;
+        }
+        let Some(version) = self.views.get(&active).map(|view| view.analysis_version()) else {
+            return;
+        };
+        let snapshot = self.assist_snapshot(active, version, self.active_cursor_pos());
+        let Some(engine) = self.assist.engine.as_mut() else {
+            return;
+        };
+        match engine.request_fix(&snapshot, &target) {
+            RequestOutcome::Sent => self.assist.fix_asked = asked,
+            _ if asked => self.set_status("inline suggestions: not ready to look for a fix"),
+            _ => {}
+        }
+    }
+
+    /// Shows `fix` if the buffer and cursor are still where it was asked for.
+    fn show_assist_fix(&mut self, fix: Fix) {
+        if !self.assist_fix_applies(&fix) {
+            return;
+        }
+        let (removed, added) = fix.changes();
+        let label = fix.label();
+        self.assist.fix = Some(ShownFix {
+            fix,
+            removed,
+            added,
+            label,
+        });
+        self.request_redraw();
+    }
+
+    /// Whether `fix` is for the active buffer as it is, with the cursor on its
+    /// lines in normal mode.
+    fn assist_fix_applies(&self, fix: &Fix) -> bool {
+        let active = self.session.active_id();
+        self.mode == EditorMode::Normal
+            && fix.buffer_key == active.get()
+            && self
+                .views
+                .get(&active)
+                .is_some_and(|view| view.analysis_version() == fix.version)
+            && fix.covers(self.active_cursor_pos().line)
+    }
+
+    /// Asks for a fix to the cursor line: for its diagnostic, if it has one.
+    /// `asked` reports finding none.
+    pub(super) fn queue_assist_fix(&mut self, line: usize, asked: bool) {
+        let enabled = self
+            .assist
+            .engine
+            .as_ref()
+            .is_some_and(|engine| engine.is_enabled() && (asked || engine.config().fixes));
+        if !enabled {
+            if asked {
+                self.set_status_error("inline suggestions are off; :assist on starts them");
+            }
+            return;
+        }
+        let diagnostic = self.assist_diagnostic_on_line(line);
+        self.assist.fix = None;
+        self.assist.fix_due = Some((
+            FixTarget {
+                lines: line..line + 1,
+                diagnostic,
+            },
+            asked,
+        ));
+    }
+
+    /// The fix on screen, for the view.
+    pub(crate) fn assist_fix_view(&self) -> Option<AssistFixView<'_>> {
+        let shown = self
+            .assist
+            .fix
+            .as_ref()
+            .filter(|shown| self.assist_fix_applies(&shown.fix))?;
+        Some(AssistFixView {
+            start_line: shown.fix.start_line,
+            old: &shown.fix.old,
+            new: &shown.fix.new,
+            removed: &shown.removed,
+            added: &shown.added,
+            label: &shown.label,
+        })
+    }
+
+    /// Replaces the fix's lines with its new ones, as one step to undo.
+    pub(super) fn apply_assist_fix(&mut self, viewport_width_cells: usize, text_vh: usize) -> bool {
+        let Some(shown) = self.assist.fix.take() else {
+            return false;
+        };
+        if !self.assist_fix_applies(&shown.fix) {
+            return false;
+        }
+        let fix = shown.fix;
+        let before = self.capture_active_undo_checkpoint();
+        let active_id = self.session.active_id();
+        let view = self.views.entry(active_id).or_default();
+        let cursor = view.cursor.cursor;
+        let buffer = self.session.active_buffer_mut();
+        let last = fix.end_line() - 1;
+        let last_len = buffer
+            .line_string(last)
+            .trim_end_matches(['\r', '\n'])
+            .chars()
+            .count();
+        buffer.delete_range(Pos::new(fix.start_line, 0), Pos::new(last, last_len));
+        buffer.insert(Pos::new(fix.start_line, 0), &fix.text());
+        let line = cursor
+            .line
+            .min(fix.start_line + fix.new.len().saturating_sub(1));
+        let line_len = buffer
+            .line_string(line)
+            .trim_end_matches(['\r', '\n'])
+            .chars()
+            .count();
+        view.cursor.cursor = Pos::new(line, cursor.col.min(line_len.saturating_sub(1)));
+        view.cursor
+            .reconcile_after_edit(buffer, viewport_width_cells, text_vh);
+        self.refresh_active_indentation();
+        self.invalidate_active_render_caches();
+        let _ = self.record_active_undo_if_changed(before);
+        let _ = self.session.recompute_active_dirty();
+        let done = match fix.kind {
+            FixKind::Spacing => "fixed spacing",
+            FixKind::Typo => "fixed a typo",
+            FixKind::Wrap => "wrapped the line",
+            FixKind::Diagnostic => "fixed the diagnostic",
+        };
+        self.set_status(format!("inline suggestions: {done}"));
+        true
     }
 
     /// Sends the server the code where the cursor rests outside insert mode,
@@ -285,7 +531,8 @@ impl EditorState {
         } else {
             None
         };
-        [self.assist.due_at, self.assist.warm_at, poll]
+        let fix_due = self.assist.fix_due.as_ref().map(|_| now);
+        [self.assist.due_at, self.assist.warm_at, fix_due, poll]
             .into_iter()
             .flatten()
             .min()
@@ -408,10 +655,26 @@ impl EditorState {
             .unwrap_or_default()
     }
 
-    /// How many rows the suggestion needs under the cursor line.
+    /// How many rows the suggestion needs under the cursor line, or a fix
+    /// under its last line.
     pub(crate) fn assist_ghost_rows(&self) -> usize {
-        self.visible_assist_suggestion()
-            .map_or(0, |suggestion| suggestion.line_count().saturating_sub(1))
+        if let Some(suggestion) = self.visible_assist_suggestion() {
+            return suggestion.line_count().saturating_sub(1);
+        }
+        self.assist_fix_view().map_or(0, |fix| fix.new.len())
+    }
+
+    /// How many lines below the cursor line those rows open: a fix's rows go
+    /// under its last line.
+    pub(crate) fn assist_ghost_below(&self) -> usize {
+        if self.visible_assist_suggestion().is_some() {
+            return 0;
+        }
+        self.assist_fix_view().map_or(0, |fix| {
+            (fix.start_line + fix.old.len())
+                .saturating_sub(1)
+                .saturating_sub(self.active_cursor_pos().line)
+        })
     }
 
     pub(crate) fn assist_indicator(&self) -> Option<AssistIndicator> {
@@ -559,6 +822,11 @@ impl EditorState {
                 self.command_assist_models();
                 return;
             }
+            "fix" => {
+                let line = self.active_cursor_pos().line;
+                self.queue_assist_fix(line, true);
+                return;
+            }
             _ if argument.starts_with("model ") => {
                 let id = argument["model ".len()..].trim();
                 let result = engine.set_model(id);
@@ -590,7 +858,7 @@ impl EditorState {
             }
             _ => {
                 self.set_status(
-                    "usage: assist [on|off|toggle|restart|status|model [id]|multiline [on|off]]",
+                    "usage: assist [on|off|toggle|restart|status|fix|model [id]|multiline [on|off]]",
                 );
                 return;
             }
@@ -753,6 +1021,33 @@ fn ghost_text(line: &str) -> String {
 /// on, counted from the first line shown, while `ghost_rows` rows of a
 /// suggestion sit under the cursor row. A click on the suggestion counts as a
 /// click on the cursor line.
+/// The line to review after insert mode: of the lines of `after` that
+/// differ from `before`, the buffer as insert mode found it, the cursor line
+/// or the one nearest it. A long buffer gives the cursor line.
+fn review_line(before: &TextBuffer, after: &TextBuffer, cursor_line: usize) -> Option<usize> {
+    let (old_len, new_len) = (before.len_lines(), after.len_lines());
+    if new_len > REVIEW_SCAN_LINES || old_len > REVIEW_SCAN_LINES {
+        return Some(cursor_line);
+    }
+    let same = |old: usize, new: usize| before.line_string(old) == after.line_string(new);
+    let mut first = 0;
+    while first < old_len.min(new_len) && same(first, first) {
+        first += 1;
+    }
+    if first == old_len && first == new_len {
+        return None;
+    }
+    let mut kept_end = 0;
+    while kept_end < old_len.min(new_len) - first
+        && same(old_len - 1 - kept_end, new_len - 1 - kept_end)
+    {
+        kept_end += 1;
+    }
+    // A deleted line leaves the one after it to review.
+    let last = (new_len - kept_end).max(first + 1).min(new_len) - 1;
+    Some(cursor_line.clamp(first, last.max(first)))
+}
+
 pub(super) fn line_offset_around_ghost_rows(
     row_offset: usize,
     cursor_row: usize,
@@ -998,6 +1293,184 @@ mod tests {
             line(&state, 0),
             "let x =   ",
             "one undo restores the spaces"
+        );
+    }
+
+    const TYPO: &str = "fn sum() -> u32 {\n    let total = 3;\n    retrun total\n}\n";
+
+    /// Types `;` at the end of line 2 of [`TYPO`] and leaves insert mode.
+    fn edit_line_two(state: &mut EditorState) {
+        move_cursor(state, Pos::new(2, 0));
+        press(
+            state,
+            InputAction::EnterInsert(crate::input::InsertKind::AppendLineEnd),
+        );
+        settle(state);
+        press(state, InputAction::InsertChar(';'));
+        settle(state);
+        press(state, InputAction::SetMode(EditorMode::Normal));
+        settle(state);
+    }
+
+    #[test]
+    fn leaving_insert_mode_offers_a_fix_for_the_lines_edited() {
+        // Two empty answers in insert mode, then the fix.
+        let model = FakeModel::new(&["", "", "return total;"]);
+        let mut state = editor(TYPO, &model);
+        edit_line_two(&mut state);
+        let asked = model.seen.lock().unwrap()[2].clone();
+        assert_eq!(asked.context.prompt, "    ");
+        assert_eq!(asked.context.input_suffix, "\n}\n\n");
+        let fix = state.assist_fix_view().expect("a fix on screen");
+        assert_eq!((fix.start_line, fix.label), (2, "fix typo"));
+        assert_eq!(state.assist_ghost_rows(), 1);
+
+        let window = draw(&mut state, 50, 8);
+        let (row, text) = row_with(&window, 8, "retrun total;");
+        assert!(
+            window
+                .row_text(row + 1)
+                .contains("return total;  ⇥ fix typo"),
+            "{text}"
+        );
+        assert!(
+            window.row_text(row + 2).contains('}'),
+            "the code below moves down"
+        );
+
+        press(&mut state, InputAction::AssistApplyFix);
+        assert_eq!(line(&state, 2), "    return total;");
+        assert!(state.assist_fix_view().is_none());
+        press(&mut state, InputAction::Undo);
+        assert_eq!(
+            line(&state, 2),
+            "    retrun total;",
+            "one undo takes it back"
+        );
+    }
+
+    #[test]
+    fn a_line_too_long_for_the_file_is_offered_wrapped() {
+        let wide =
+            "    let summary = format_summary_line(total(items), mean(items), items.len(), first)";
+        // An empty answer in insert mode, then none to the review: the wrap
+        // needs no model.
+        let model = FakeModel::new(&["", ""]);
+        let mut state = editor(&format!("fn report() {{\n{wide}\n}}\n"), &model);
+        state.session.active_meta_mut().path =
+            Some(std::path::PathBuf::from("/tmp/redox-assist-wrap-test.ts"));
+        move_cursor(&mut state, Pos::new(1, 0));
+        press(
+            &mut state,
+            InputAction::EnterInsert(crate::input::InsertKind::AppendLineEnd),
+        );
+        settle(&mut state);
+        press(&mut state, InputAction::InsertChar(';'));
+        settle(&mut state);
+        press(&mut state, InputAction::SetMode(EditorMode::Normal));
+        settle(&mut state);
+        let fix = state.assist_fix_view().expect("a wrap on screen");
+        assert_eq!(fix.label, "wrap line");
+        assert_eq!(state.assist_ghost_rows(), 3);
+
+        press(&mut state, InputAction::AssistApplyFix);
+        assert_eq!(line(&state, 1), "    let summary = format_summary_line(");
+        assert_eq!(
+            line(&state, 2),
+            "        total(items), mean(items), items.len(), first"
+        );
+        assert_eq!(line(&state, 3), "    );");
+        assert_eq!(line(&state, 4), "}");
+        assert_eq!(state.active_cursor_pos().line, 1);
+        press(&mut state, InputAction::Undo);
+        assert_eq!(line(&state, 1), format!("{wide};"));
+    }
+
+    #[test]
+    fn a_fix_goes_away_when_the_cursor_leaves_its_lines() {
+        let model = FakeModel::new(&["", "", "return total;"]);
+        let mut state = editor(TYPO, &model);
+        edit_line_two(&mut state);
+        assert!(state.assist_fix_view().is_some());
+        move_cursor(&mut state, Pos::new(0, 0));
+        state.update_assist(Instant::now());
+        assert!(state.assist_fix_view().is_none());
+        assert!(state.assist.fix.is_none());
+        press(&mut state, InputAction::AssistApplyFix);
+        assert_eq!(
+            line(&state, 2),
+            "    retrun total;",
+            "Tab does nothing then"
+        );
+    }
+
+    #[test]
+    fn rewrites_that_are_not_fixes_are_never_shown() {
+        let model = FakeModel::new(&["", "", "total * 2"]);
+        let mut state = editor(TYPO, &model);
+        edit_line_two(&mut state);
+        assert_eq!(model.requests(), 3);
+        assert!(state.assist_fix_view().is_none());
+    }
+
+    #[test]
+    fn assist_fix_says_when_it_finds_nothing() {
+        let model = FakeModel::new(&["something else entirely"]);
+        let mut state = editor(TYPO, &model);
+        move_cursor(&mut state, Pos::new(2, 4));
+        run_command(&mut state, "assist fix");
+        settle(&mut state);
+        assert_eq!(model.requests(), 1);
+        assert!(
+            status_text(&state).contains("no fix found"),
+            "{}",
+            status_text(&state)
+        );
+    }
+
+    #[test]
+    fn jumping_to_a_diagnostic_offers_a_fix_for_it() {
+        let model = FakeModel::new(&["let x: u32 = 5;"]);
+        let mut state = editor("fn main() {\n    let x: u32 = \"5\";\n}\n", &model);
+        state.session.active_meta_mut().path =
+            Some(std::path::PathBuf::from("/tmp/redox-assist-fix-test.rs"));
+        state.insert_test_diagnostic(1, "mismatched types\nexpected `u32`, found `&str`");
+        state.toggle_diagnostics_popup();
+        state.diagnostics_popup_open_selected();
+        settle(&mut state);
+        let asked = model.seen.lock().unwrap()[0].clone();
+        assert!(
+            asked
+                .context
+                .input_prefix
+                .ends_with("    // FIXME: mismatched types\n"),
+            "{}",
+            asked.context.input_prefix
+        );
+        let fix = state.assist_fix_view().expect("a fix for the diagnostic");
+        assert_eq!(fix.label, "fix diagnostic");
+        press(&mut state, InputAction::AssistApplyFix);
+        assert_eq!(line(&state, 1), "    let x: u32 = 5;");
+    }
+
+    #[test]
+    fn the_review_takes_the_edited_line_nearest_the_cursor() {
+        let before = TextBuffer::from_text("a\nb\nc\nd\n");
+        let lines =
+            |after: &str, cursor| review_line(&before, &TextBuffer::from_text(after), cursor);
+        assert_eq!(lines("a\nb\nc\nd\n", 0), None);
+        assert_eq!(lines("a\nB\nc\nd\n", 1), Some(1));
+        assert_eq!(lines("a\nB\nnew\nc\nD\n", 2), Some(2), "the cursor line");
+        assert_eq!(
+            lines("a\nB\nnew\nc\nD\n", 0),
+            Some(1),
+            "the nearest edited line"
+        );
+        assert_eq!(lines("a\nB\nnew\nc\nD\n", 9), Some(4));
+        assert_eq!(
+            lines("a\nc\nd\n", 1),
+            Some(1),
+            "a deleted line reviews the one after"
         );
     }
 

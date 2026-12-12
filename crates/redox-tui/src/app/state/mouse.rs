@@ -893,11 +893,14 @@ impl EditorState {
         let mut row_offset = row
             .clamp(rect.y, rect.y + rect.height - 1)
             .saturating_sub(rect.y) as usize;
-        // A multi-line suggestion pushes the lines under the cursor down.
-        if active && let Some(cursor_row) = cursor.cursor.line.checked_sub(cursor.scroll_y_lines) {
+        // A multi-line suggestion or a fix pushes the lines under it down.
+        if active
+            && let Some(gap_row) =
+                (cursor.cursor.line + self.assist_ghost_below()).checked_sub(cursor.scroll_y_lines)
+        {
             row_offset = super::assist::line_offset_around_ghost_rows(
                 row_offset,
-                cursor_row,
+                gap_row,
                 self.assist_ghost_rows(),
             );
         }

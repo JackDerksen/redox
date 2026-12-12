@@ -568,6 +568,8 @@ pub(crate) fn draw_editor_overlays(
     } else if let Some(context) = &cursor.context {
         if let Some(preview) = state.assist_preview() {
             draw_assist_preview(state, style, background_style, window, context, preview)?;
+        } else if let Some(fix) = state.assist_fix_view() {
+            draw_assist_fix(state.active_cursor_pos().line, style, window, context, &fix)?;
         }
         state.clamp_symbol_info_scroll(vw);
         if let Some(popup) = state.symbol_info_popup(vw) {
@@ -764,6 +766,99 @@ fn draw_assist_preview(
     };
     for (row, line) in (context.y + 1..).zip(&lines) {
         text_area.write_str_styled(row, 0, line, style.completion_ghost.into())?;
+    }
+    Ok(())
+}
+
+/// Draws a fix: the characters it removes from its lines in red, and its new
+/// lines in the gap under them, with what it adds picked out and a note of
+/// what Tab will do.
+fn draw_assist_fix(
+    cursor_line: usize,
+    style: &UiStyle,
+    window: &mut dyn Window,
+    context: &CursorContext,
+    fix: &crate::app::state::AssistFixView<'_>,
+) -> minui::Result<()> {
+    use minui::prelude::render::{TabPolicy, cell_width};
+
+    let top = context.bottom.saturating_sub(context.height);
+    let row_of = |line: usize| {
+        let row = i64::from(context.y) + line as i64 - cursor_line as i64;
+        (row >= i64::from(top) && row < i64::from(context.bottom)).then_some(row as u16)
+    };
+    // Draws `text` on `row`, styling each character by its flag, as the view
+    // scrolls and clips the code there. A marked space shows as a dot, but
+    // for the indent of a new line, which reads better left blank.
+    let draw_line = |window: &mut dyn Window,
+                     row: u16,
+                     text: &str,
+                     flags: &[bool],
+                     marked: TextStyle,
+                     plain: Option<TextStyle>|
+     -> minui::Result<u16> {
+        let mut cell = 0usize;
+        let mut end_x = context.content_x;
+        let mut indent = plain.is_some();
+        for (c, &flag) in text
+            .chars()
+            .zip(flags.iter().chain(std::iter::repeat(&false)))
+        {
+            indent &= c.is_whitespace();
+            let width = cell_width(c.encode_utf8(&mut [0; 4]), TabPolicy::Fixed(4)) as usize;
+            let style = if flag { Some(marked) } else { plain };
+            let visible = cell >= context.scroll_x
+                && cell + width - context.scroll_x <= context.text_w as usize;
+            if visible {
+                let x = context.content_x + (cell - context.scroll_x) as u16;
+                if let Some(style) = style {
+                    let shown = if c.is_whitespace() && flag && !indent {
+                        "·".repeat(width.max(1))
+                    } else if c.is_whitespace() {
+                        " ".repeat(width)
+                    } else {
+                        c.to_string()
+                    };
+                    window.write_str_styled(row, x, &shown, style.into())?;
+                }
+                end_x = x + width as u16;
+            }
+            cell += width;
+        }
+        Ok(end_x)
+    };
+    for (offset, (text, removed)) in fix.old.iter().zip(fix.removed).enumerate() {
+        if let Some(row) = row_of(fix.start_line + offset) {
+            draw_line(window, row, text, removed, style.completion_deleted, None)?;
+        }
+    }
+    let Some(last_row) = row_of(fix.start_line + fix.old.len().saturating_sub(1)) else {
+        return Ok(());
+    };
+    let mut label_at = None;
+    for (offset, (text, added)) in fix.new.iter().zip(fix.added).enumerate() {
+        let row = last_row + 1 + offset as u16;
+        if row >= context.bottom {
+            break;
+        }
+        let end_x = draw_line(
+            window,
+            row,
+            text,
+            added,
+            style.completion_added,
+            Some(style.completion_ghost),
+        )?;
+        label_at = Some((row, end_x));
+    }
+    if let Some((row, x)) = label_at {
+        let right = context.content_x.saturating_add(context.text_w);
+        let label = format!("  ⇥ {}", fix.label);
+        let room = right.saturating_sub(x) as usize;
+        if room > 0 {
+            let label: String = label.chars().take(room).collect();
+            window.write_str_styled(row, x, &label, style.completion_ghost.into())?;
+        }
     }
     Ok(())
 }

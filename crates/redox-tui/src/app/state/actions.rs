@@ -422,6 +422,9 @@ impl EditorState {
             InputAction::AssistAcceptLine => {
                 self.accept_assist_suggestion(AcceptPart::Line, viewport_width_cells, text_vh);
             }
+            InputAction::AssistApplyFix => {
+                self.apply_assist_fix(viewport_width_cells, text_vh);
+            }
 
             // LSP.
             InputAction::GotoDefinition => self.goto_definition(),
@@ -1308,6 +1311,7 @@ fn action_modes(action: &InputAction) -> Option<&'static [EditorMode]> {
         | A::PastePrivateRegisterBefore
         | A::Undo
         | A::Redo
+        | A::AssistApplyFix
         | A::DeleteCharNoYank
         | A::DeleteCurrentLinePrivate { .. }
         | A::YankCurrentLinePrivate { .. }

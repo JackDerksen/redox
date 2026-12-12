@@ -44,10 +44,11 @@ pub(crate) struct BufferDrawOptions {
     pub(crate) ghost_rows: usize,
 }
 
-/// The gap a multi-line suggestion opens under the cursor row.
+/// The gap a multi-line suggestion opens under the cursor row, or a fix
+/// under its last line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct GhostGap {
-    /// The cursor's row.
+    /// The row the gap opens under.
     pub(crate) after: u16,
     /// How many rows the gap takes: as many as the suggestion needs and the
     /// view has left under the cursor.
@@ -172,9 +173,10 @@ pub(crate) fn draw_active_buffer(
             (snapshot, spec, scroll_x, snapshot_time)
         });
     perf.snapshot += snapshot_time;
+    let below = u16::try_from(state.assist_ghost_below()).unwrap_or(u16::MAX);
     let gap = GhostGap::new(
         state.assist_ghost_rows(),
-        spec.visible.then_some(spec.y),
+        spec.visible.then_some(spec.y.saturating_add(below)),
         text_h,
     );
     let mut gapped;
@@ -381,6 +383,11 @@ pub(crate) fn draw_buffer_snapshot_for_id(
         .meta(buffer_id)
         .and_then(|meta| language_for_path(meta.path.as_deref()));
     let source = state.session.buffer(buffer_id).cloned();
+    let ghost_below = if ghost_rows > 0 {
+        state.assist_ghost_below()
+    } else {
+        0
+    };
     let Some(result) = state.with_buffer_display_view_mut(buffer_id, |buffer, view, preview| {
         let (scroll_x, mut scroll_y) = view.cursor.viewport_scroll();
         let mut cursor = view.cursor.cursor;
@@ -411,8 +418,7 @@ pub(crate) fn draw_buffer_snapshot_for_id(
             height,
         };
         let snapshot = view.render_line_cache.snapshot(buffer, &viewport);
-        let cursor_row = cursor
-            .line
+        let cursor_row = (cursor.line + ghost_below)
             .checked_sub(scroll_y)
             .and_then(|row| u16::try_from(row).ok())
             .filter(|_| preview.is_none());

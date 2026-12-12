@@ -74,6 +74,8 @@ pub enum InputAction {
     SnippetNext,
     AssistAcceptWord,
     AssistAcceptLine,
+    /// Tab in normal mode: apply the fix on screen.
+    AssistApplyFix,
     SurfaceOpenSelected,
     SurfaceGoParent,
     ScrollHalfPage {
@@ -3122,6 +3124,7 @@ fn configured_action(name: &str) -> anyhow::Result<(InputAction, &'static str)> 
         "suggestion_accept" => InputAction::SnippetNext,
         "suggestion_accept_word" => InputAction::AssistAcceptWord,
         "suggestion_accept_line" => InputAction::AssistAcceptLine,
+        "suggestion_apply_fix" => InputAction::AssistApplyFix,
         "finder_next" => InputAction::FinderMoveNext,
         "finder_previous" => InputAction::FinderMovePrev,
         "finder_open" => InputAction::FinderEnter,
@@ -3213,6 +3216,7 @@ fn input_action_description(action: &InputAction) -> &'static str {
         InputAction::SnippetNext => "Next snippet field or accept suggestion",
         InputAction::AssistAcceptWord => "Accept suggestion word",
         InputAction::AssistAcceptLine => "Accept suggestion line",
+        InputAction::AssistApplyFix => "Apply suggested fix",
         InputAction::FinderMoveNext => "Next result",
         InputAction::FinderMovePrev => "Previous result",
         InputAction::FinderEnter => "Open result",
@@ -3905,7 +3909,11 @@ fn map_key_with_state(
                 EditorMode::Visual | EditorMode::VisualLine | EditorMode::VisualBlock
             ) {
                 state.reset_prefixes();
-                return InputAction::None;
+                return if mode == EditorMode::Normal && unmodified(mods) {
+                    InputAction::AssistApplyFix
+                } else {
+                    InputAction::None
+                };
             }
             if shift_only(mods) {
                 InputAction::OutdentVisualSelection {

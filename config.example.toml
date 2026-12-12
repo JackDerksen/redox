@@ -46,6 +46,7 @@ max_events = 5000 # Events per session; older closed sessions are pruned to this
 enabled = false
 model = "qwen2.5-coder-1.5b" # Or "qwen2.5-coder-7b" (16 GB machine), "qwen3-coder-30b-a3b" (32 GB); :assist model lists them
 multiline = true # Suggest several lines at once on an empty line; false keeps to one line
+fixes = true # Offer fixes for the line you edit and diagnostics you jump to; Tab in normal mode applies
 idle_shutdown_secs = 0 # Free the model's memory after this long idle; 0 keeps it loaded
 
 # Zen mode toggles with <leader>z or :zen. Popup percentages use the zen width.
@@ -360,6 +361,7 @@ todo_test = "#9bb4bc"
 "gutter.mark" = "#f3be7c"
 "completion.ghost" = "#606079"
 "completion.deleted" = "#d8647e"
+"completion.added" = "#7fa563"
 "completion.keyword" = "#878787"
 "completion.match_highlight" = "#cdcdcd"
 "dashboard.text" = "#878787"

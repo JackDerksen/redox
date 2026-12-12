@@ -25,7 +25,7 @@ use crate::ui::{
 };
 mod about;
 mod assist;
-pub(crate) use assist::AssistIndicator;
+pub(crate) use assist::{AssistFixView, AssistIndicator};
 pub(crate) mod dashboard;
 pub use about::AboutPopup;
 use about::AboutState;
