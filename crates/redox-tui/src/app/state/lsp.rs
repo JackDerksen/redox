@@ -53,7 +53,7 @@ pub use types::{
     SymbolInfoPopup,
 };
 
-const LSP_SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const MAX_LSP_EVENTS_PER_WORKSPACE_POLL: usize = 256;
 const DIAGNOSTICS_POPUP_VISIBLE_ROWS: usize = 12;
 const COMPLETION_POPUP_VISIBLE_ROWS: usize = 8;
@@ -480,7 +480,32 @@ impl EditorState {
             .min()
     }
 
-    pub fn completion_preview(&self) -> Option<CompletionPreview> {
+    pub(crate) fn completion_rows(
+        &self,
+        requested: usize,
+    ) -> crate::ui::widgets::completion::CompletionRows {
+        let cursor = self
+            .views
+            .get(&self.session.active_id())
+            .map(|view| {
+                view.cursor
+                    .cursor
+                    .line
+                    .saturating_sub(view.cursor.scroll_y_lines)
+            })
+            .unwrap_or_default();
+        crate::ui::widgets::completion::CompletionRows::new(
+            self.editor_area_width_cells as u16,
+            self.viewport_height_rows
+                .saturating_sub(crate::ui::STATUS_BAR_HEIGHT_ROWS) as u16,
+            u16::try_from(cursor).unwrap_or(u16::MAX),
+            self.visible_completion_state()
+                .map_or(0, |state| state.items.len()),
+            self.has_assist_lookahead().then_some(requested),
+        )
+    }
+
+    pub fn completion_preview(&self) -> Option<CompletionPreview<'_>> {
         let state = self.visible_completion_state()?;
         let item = state.items.get(state.selected)?;
         let buffer = self.session.buffer(self.session.active_id())?;
@@ -500,6 +525,7 @@ impl EditorState {
             .to_string();
         (!preview.is_empty()).then(|| {
             self.extend_completion_preview(CompletionPreview {
+                suggestion: None,
                 text: preview,
                 suffix,
             })
@@ -514,14 +540,23 @@ impl EditorState {
         let state = self.visible_completion_state()?;
         let item = state.items.get(state.selected)?;
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        state.context.buffer_id.get().hash(&mut hasher);
         state.context.analysis_version.hash(&mut hasher);
         (state.context.cursor.line, state.context.cursor.col).hash(&mut hasher);
         (state.requested_at.line, state.requested_at.col).hash(&mut hasher);
         (&item.label, &item.insert_text).hash(&mut hasher);
-        item.text_edit
-            .as_ref()
-            .map(|edit| &edit.new_text)
-            .hash(&mut hasher);
+        std::mem::discriminant(&item.insert_text_format).hash(&mut hasher);
+        if let Some(edit) = &item.text_edit {
+            let range = &edit.range;
+            (
+                range.start.line,
+                range.start.character,
+                range.end.line,
+                range.end.character,
+            )
+                .hash(&mut hasher);
+            edit.new_text.hash(&mut hasher);
+        }
         Some(hasher.finish())
     }
 
@@ -881,13 +916,13 @@ impl EditorState {
         ))
     }
 
-    fn loading_spinner(&self, elapsed: Duration) -> &'static str {
+    pub(super) fn loading_spinner(&self, elapsed: Duration) -> &'static str {
         let interval = self
             .animations
             .duration(self.animations.spinner_frame_ms)
             .as_millis();
         let frame = elapsed.as_millis().checked_div(interval).unwrap_or(0);
-        LSP_SPINNER_FRAMES[(frame % LSP_SPINNER_FRAMES.len() as u128) as usize]
+        SPINNER_FRAMES[(frame % SPINNER_FRAMES.len() as u128) as usize]
     }
 
     pub fn poll_lsp(&mut self) {
@@ -3120,7 +3155,8 @@ impl EditorState {
         self.invalidate_active_render_caches();
         let _ = self.record_active_undo_if_changed(before);
         let _ = self.session.recompute_active_dirty();
-        self.adopt_assist_lookahead();
+        let typed = replay_cursor.saturating_sub(start_char);
+        self.adopt_assist_lookahead(inserted_start.saturating_add(typed)..inserted_end);
         true
     }
 

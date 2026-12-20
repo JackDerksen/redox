@@ -33,12 +33,19 @@ pub struct AssistConfig {
     /// The server to use when `managed` is false.
     pub endpoint: String,
     pub api: Api,
+    /// Offer inline suggestions as you type. When off, wait for an
+    /// explicit request. Normal-mode fixes have their own switch.
+    pub automatic: bool,
     /// How long typing must pause before asking for a suggestion.
     pub debounce_ms: u64,
     /// Suggest several lines at once where nothing follows the cursor on its
     /// line. Off keeps every suggestion on the cursor line.
     pub multiline: bool,
-    /// The most lines one multi-line suggestion may span.
+    /// How many lines a multi-line suggestion runs to before it stops at
+    /// the next line that leaves no bracket open. A block the cursor line
+    /// opens is suggested to its end. Finishing a block may take up to
+    /// [`BLOCK_ALLOWANCE`](crate::context::BLOCK_ALLOWANCE) times as many
+    /// lines, tokens and time.
     pub max_lines: usize,
     /// Offer fixes in normal mode: for spacing, typos and long lines in the
     /// line just edited, on leaving insert mode, and for a diagnostic jumped
@@ -81,6 +88,7 @@ impl Default for AssistConfig {
             ctx_size: None,
             endpoint: "http://127.0.0.1:8012".to_string(),
             api: Api::Infill,
+            automatic: true,
             debounce_ms: 100,
             multiline: true,
             fixes: true,

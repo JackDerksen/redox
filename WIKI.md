@@ -456,7 +456,7 @@ Other language tool commands:
 ### Inline suggestions
 
 Redox can suggest the rest of a line, or the next few lines, as grey ghost text,
-using a small code model on your own machine. Nothing leaves your computer. Suggestions are off by
+using a small code model on your own machine. Suggestions are off by
 default: install llama.cpp (`brew install llama.cpp`), set `[assist] enabled =
 true` in your config, and run `:config reload`. The first start downloads the
 model. See [inline suggestions](CONFIGURATION.md#inline-suggestions) for models,
@@ -464,17 +464,34 @@ memory needs, and options.
 
 | Keys | Behaviour |
 | ---- | --------- |
-| Pausing while typing | Ask for a suggestion at the cursor. |
+| Pausing while typing | Ask for a suggestion at the cursor when `automatic` is on. |
+| `alt+\` | Request a suggestion immediately. |
+| `alt+left` | Dismiss a suggestion or cancel a pending one and stay in insert mode. |
 | `tab` | Accept the whole suggestion. Snippet placeholders come first, and without a suggestion `tab` inserts a tab. |
 | `alt+right` | Accept the suggestion's next word. |
 | `ctrl+alt+right` | Accept the rest of the suggestion's line, then its next line each time after. |
 | Typing the suggested text | Keep the rest of the suggestion on screen. |
 | `tab` in normal mode | Apply the fix on screen. |
 
-On an empty line a suggestion may run to several lines. They show under the
-cursor and push the code below down until you accept or dismiss them.
+Prefer to ask explicitly? Set `automatic = false` under `[assist]`. Normal-mode
+fixes still follow `fixes`. Both shortcuts can be remapped with
+`suggestion_request` and `suggestion_dismiss`.
+
+If generation takes longer than 150 ms, the assistant icon becomes a spinner.
+New lines briefly pick up the theme’s blue accent. You can accept them immediately.
+Accepted text fills in with its syntax colours while you keep typing.
+Under `[animations]`, set `assist_fade_ms = 0` to skip the preview fade or
+`assist_accept_ms = 0` to skip the fill.
+
+At the end of a line, a suggestion can span several lines. They show under the
+cursor and push the code below down until you accept or dismiss them. Redox
+streams the preview as you type. A label like `… +7 lines` counts generated
+lines that don't fit in the active pane. Press `tab` to accept the current
+suggestion, including those lines. Inside auto-paired braces, the body can appear once the model
+supplies the matching closing brace.
+After a function or `if` header, Redox tries to finish the whole block.
 `:assist multiline off` keeps suggestions to one line.
-While the completion popup is open, its preview carries on past the selected
+In automatic mode the completion popup previews code beyond the selected
 completion with what the model would write next, and changes as you move
 through the list. Accepting the completion shows the rest as a suggestion.
 `ctrl+e` closes the popup.

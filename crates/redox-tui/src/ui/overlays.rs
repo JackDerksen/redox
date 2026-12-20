@@ -20,7 +20,7 @@ pub(crate) struct LineDecorations<'a> {
     pub search_style: TextStyle,
     pub current_style: TextStyle,
     pub error_style: TextStyle,
-    pub yank_highlight: Option<YankHighlight<'a>>,
+    pub text_sweep: Option<TextSweep<'a>>,
     pub jump_highlight: Option<HighlightFade>,
     pub delimiter_blink: Option<(usize, HighlightFade)>,
     pub undo_redo_highlight: Option<(&'a [bool], HighlightFade)>,
@@ -53,15 +53,36 @@ impl HighlightFade {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct YankHighlight<'a> {
+pub(crate) struct TextSweep<'a> {
     cells: &'a [bool],
     head: f32,
     tail_width: f32,
-    colors: ColorPair,
+    effect: SweepEffect,
 }
 
-impl<'a> YankHighlight<'a> {
-    pub fn new(cells: &'a [bool], progress: f32, colors: ColorPair) -> Option<Self> {
+#[derive(Clone, Copy)]
+enum SweepEffect {
+    Yank(ColorPair),
+    Completion { ghost: Color, accent: Color },
+}
+
+impl<'a> TextSweep<'a> {
+    pub fn yank(cells: &'a [bool], progress: f32, colors: ColorPair) -> Option<Self> {
+        Self::new(cells, progress, SweepEffect::Yank(colors))
+    }
+
+    pub fn completion(cells: &'a [bool], progress: f32, style: &UiStyle) -> Option<Self> {
+        Self::new(
+            cells,
+            progress,
+            SweepEffect::Completion {
+                ghost: style.completion_ghost.fg,
+                accent: style.theme.light_blue,
+            },
+        )
+    }
+
+    fn new(cells: &'a [bool], progress: f32, effect: SweepEffect) -> Option<Self> {
         let start = cells.iter().position(|selected| *selected)?;
         let end = cells.iter().rposition(|selected| *selected)?;
         let width = (end - start + 1) as f32;
@@ -70,7 +91,7 @@ impl<'a> YankHighlight<'a> {
             cells,
             head: start as f32 - 1.0 + progress * (width + tail_width),
             tail_width,
-            colors,
+            effect,
         })
     }
 
@@ -82,16 +103,35 @@ impl<'a> YankHighlight<'a> {
             return style;
         };
         let distance = self.head - cell as f32;
-        let strength =
-            (1.0 - distance / self.tail_width).clamp(0.0, 1.0) * (distance + 1.0).clamp(0.0, 1.0);
-        if strength == 0.0 {
-            return style;
+        use super::style::dim_foreground_color as mix;
+        match self.effect {
+            SweepEffect::Completion { ghost, accent } => {
+                let Some(base) = style.colors else {
+                    return style;
+                };
+                // The edit is already in the buffer. Reveal its syntax colours behind a soft leading edge.
+                let t = (distance / self.tail_width).clamp(0.0, 1.0);
+                let muted = mix(base.fg, ghost, 0.72);
+                let fg = if t < 0.4 {
+                    mix(muted, accent, t / 0.4)
+                } else {
+                    mix(accent, base.fg, (t - 0.4) / 0.6)
+                };
+                style.with_colors(ColorPair::new(fg, base.bg))
+            }
+            SweepEffect::Yank(colors) => {
+                let strength = (1.0 - distance / self.tail_width).clamp(0.0, 1.0)
+                    * (distance + 1.0).clamp(0.0, 1.0);
+                if strength == 0.0 {
+                    return style;
+                }
+                let base = style.colors.unwrap_or(colors);
+                style.with_colors(ColorPair::new(
+                    mix(base.fg, colors.bg, strength),
+                    mix(colors.fg, base.bg, 1.0 - strength),
+                ))
+            }
         }
-        let base = style.colors.unwrap_or(self.colors);
-        style.with_colors(ColorPair::new(
-            super::style::dim_foreground_color(base.fg, self.colors.bg, strength),
-            super::style::dim_foreground_color(self.colors.fg, base.bg, 1.0 - strength),
-        ))
     }
 }
 
@@ -121,7 +161,7 @@ impl LineDecorations<'_> {
         {
             style = highlight.apply(style);
         }
-        if let Some(highlight) = self.yank_highlight {
+        if let Some(highlight) = self.text_sweep {
             style = highlight.apply(style, range);
         }
         if let Some(highlight) = self.jump_highlight {

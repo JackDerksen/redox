@@ -30,6 +30,8 @@ save_confirmation_ms = 600
 save_fade_ms = 150 # Final portion of the confirmation; 0 keeps it solid until expiry
 toast_fade_ms = 150 # Final portion of timed notifications; 0 keeps them solid until expiry
 focus_fade_ms = 150 # Shared by panes, the terminal, and dimming popups
+assist_fade_ms = 150 # Fade the accent on new suggestion lines
+assist_accept_ms = 200 # Fill accepted text with its syntax colours
 dashboard_logo_ms = 500
 spinner_frame_ms = 100 # 0 keeps loading indicators still
 rain_fps = 60 # 0 disables :rain; otherwise 1..60 frames per second
@@ -44,8 +46,9 @@ max_events = 5000 # Events per session; older closed sessions are pruned to this
 # (brew install llama.cpp); the first start downloads the model. Tab accepts.
 [assist]
 enabled = false
+automatic = true # Set false to ask with Alt+\ only. Alt+Left dismisses a suggestion.
 model = "qwen2.5-coder-1.5b" # Or "qwen2.5-coder-7b" (16 GB machine), "qwen3-coder-30b-a3b" (32 GB); :assist model lists them
-multiline = true # Suggest several lines at once on an empty line; false keeps to one line
+multiline = true # Allow several lines at the end of a line
 fixes = true # Offer fixes for the line you edit and diagnostics you jump to; Tab in normal mode applies
 idle_shutdown_secs = 0 # Free the model's memory after this long idle; 0 keeps it loaded
 

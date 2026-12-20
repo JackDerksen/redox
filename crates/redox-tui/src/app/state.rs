@@ -101,6 +101,7 @@ pub(crate) enum HighlightKind {
     Yank,
     Jump,
     UndoRedo,
+    Completion,
     Delimiter,
 }
 
@@ -1389,6 +1390,7 @@ impl EditorState {
             HighlightKind::Yank => self.animations.yank_highlight_ms,
             HighlightKind::Jump => self.animations.jump_highlight_ms,
             HighlightKind::UndoRedo => self.animations.undo_redo_highlight_ms,
+            HighlightKind::Completion => self.animations.assist_accept_ms,
             HighlightKind::Delimiter => self.animations.delimiter_blink_ms,
         });
         self.one_shot_highlight = (!duration.is_zero()).then(|| OneShotHighlight {

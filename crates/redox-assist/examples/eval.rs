@@ -98,6 +98,8 @@ fn main() {
                 extras,
                 n_predict: defaults.n_predict,
                 max_predict_ms: defaults.max_predict_ms,
+                // Measures whole answers, as before streaming.
+                stream: false,
             };
             if args.keystroke
                 && let Some(earlier) = spot.one_character_earlier()
@@ -629,6 +631,7 @@ fn run_fixes(args: &Args, files: &[SourceFile], rng: &mut Rng) {
     // Counts by slip and outcome: restored, another fix, or none.
     let mut tally: BTreeMap<(Slip, &str), usize> = BTreeMap::new();
     let mut totals: BTreeMap<Slip, usize> = BTreeMap::new();
+    let mut covered_typos = 0;
     let mut taken = 0;
     while taken < args.samples && !candidates.is_empty() {
         let (file_index, line_index) = candidates.swap_remove(rng.below(candidates.len()));
@@ -643,7 +646,6 @@ fn run_fixes(args: &Args, files: &[SourceFile], rng: &mut Rng) {
         let Some(spoilt) = spoilt else {
             continue;
         };
-        taken += 1;
         let mut lines = file.lines.clone();
         lines[line_index] = spoilt.clone();
         let buffer = TextBuffer::from_text(&(lines.join("\n") + "\n"));
@@ -655,12 +657,25 @@ fn run_fixes(args: &Args, files: &[SourceFile], rng: &mut Rng) {
         let Some((context, plan)) = plan_fix(&buffer, &path, &target, &limits) else {
             continue;
         };
+        taken += 1;
+        // Measure candidate coverage separately from real fixes. The original
+        // line stands in for a perfect confirmation, never a model answer.
+        if args.no_model
+            && slip == Slip::Typo
+            && plan.confirmation().is_some()
+            && plan
+                .finish(None, Some(original), &context, 0, 0)
+                .is_some_and(|fix| fix.text() == *original)
+        {
+            covered_typos += 1;
+        }
         let request = CompletionRequest {
             path,
             context: context.clone(),
             extras: Vec::new(),
             n_predict: defaults.n_predict,
             max_predict_ms: defaults.max_predict_ms,
+            stream: false,
         };
         let mut ask = |context: &redox_assist::CursorContext| {
             let request = CompletionRequest {
@@ -708,6 +723,13 @@ fn run_fixes(args: &Args, files: &[SourceFile], rng: &mut Rng) {
         }
     }
     println!("\nfix task ({taken} lines)");
+    if args.no_model
+        && let Some(total) = totals.get(&Slip::Typo)
+    {
+        println!(
+            "  {covered_typos}/{total} planted typos recoverable with perfect confirmation (no model run)"
+        );
+    }
     for (&slip, &total) in &totals {
         let share = |outcome| {
             100.0 * tally.get(&(slip, outcome)).copied().unwrap_or(0) as f64 / total as f64

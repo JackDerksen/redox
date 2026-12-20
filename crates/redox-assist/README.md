@@ -21,21 +21,24 @@ itself, or connect to one you run. Requests go over plain HTTP to localhost.
 - **Requests.** Sends fill-in-the-middle requests to llama-server's `/infill`,
   or to `/completion` / OpenAI-style `/v1/completions` with a prompt Redox
   formats itself. A background worker answers only the latest request and
-  cancels the rest. Warm-ups send the context ahead of a request so the
-  server has it cached, and a prefetch asks for the suggestion that follows
-  the one showing, so accepting it brings the next one at once.
+  cancels the rest. Multi-line completions stream on all three routes.
+  The worker stops reading when the suggestion is complete. Warm-ups
+  cache the prompt before you start typing. Prefetching asks for the next
+  suggestion while you review the current one.
 - **Cleanup.** Trims what the model returns so a suggestion never repeats the
   code after the cursor or runs past the end of the block.
 - **Suggestions.** Accept all, a word or a line, and keep a suggestion alive
-  while you type the characters it predicted.
+  while you type the characters it predicted. Auto-paired brackets can
+  close on a later line without duplicating the closer on acceptance.
 - **Fixes.** Asks the model to write an existing line again, with the old
   line, or a diagnostic's message, in a comment above the gap. For a
   diagnostic its answer replaces the line. Otherwise Redox keeps the old line
-  and takes only the edits that cannot change what it does: corrected words
-  and spacing between tokens both sides share. A word used nowhere else in
-  the file, close to one that is, is fixed if a second request that doesn't
-  show the line writes that word. Long lines are broken in their brackets
-  without the model.
+  and proposes small word and spacing changes between matching tokens.
+  When a possible typo resembles a word elsewhere in the file, a second
+  request checks whether the model writes that word without seeing the
+  original line. Typo checks skip files over 512 KiB.
+  Long lines can wrap inside their brackets without the model. Lines over
+  1,024 characters are never replaced from a clipped preview.
 
 ## Usage
 
@@ -75,4 +78,6 @@ dropped or doubled. It reports how often the fix restores the original line.
 On 60 lines of this repository the default model made no false alarms,
 restored 70% of the typos and 75% of the spacing slips, and offered nothing
 for most of the rest. `--no-model` leaves the model out, which measures the
-checks made without it on thousands of lines in a second.
+checks made without it. It also reports how many planted typos the file
+vocabulary could restore if the confirmation were perfect. This is a
+candidate coverage measure, separate from model accuracy.

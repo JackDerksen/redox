@@ -1,34 +1,31 @@
-//! [`Assist`]: the one object a frontend holds.
-//!
-//! The frontend decides *when* to ask (after a pause in typing, in insert
-//! mode) and draws what comes back. `Assist` decides what to send, keeps the
-//! server and worker running, and turns answers into [`Suggestion`]s.
-//!
-//! Every method returns at once. Answers arrive through [`Assist::poll`], which
-//! the frontend calls each frame while [`Assist::is_busy`] is true.
+//! Non-blocking model requests and suggestion caching.
+//! The frontend calls [`Assist::poll`] while [`Assist::is_busy`] is true.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use redox_core::{Pos, TextBuffer};
 
-use crate::backend::{Completion, CompletionBackend, CompletionRequest, HttpBackend, Timings};
+use crate::backend::{Api, Completion, CompletionBackend, CompletionRequest, HttpBackend, Timings};
 use crate::chunks::ChunkRing;
 use crate::config::AssistConfig;
-use crate::context::{ContextLimits, CursorContext, cache_key, cursor_context};
+use crate::context::{
+    BLOCK_ALLOWANCE, ContextLimits, CursorContext, LineMode, cache_key, cursor_context,
+};
 use crate::error::AssistError;
 use crate::exclude::ExcludeList;
 use crate::fim::FimTemplate;
 use crate::fix::{Fix, FixPlan, FixTarget, plan_fix};
 use crate::http::Endpoint;
 use crate::models::{self, ModelSpec};
-use crate::postprocess::{brackets_typed_over, finish_completion, fit_to_spaces};
+use crate::postprocess::{
+    brackets_typed_over, finish_completion, finish_partial_completion, fit_to_spaces,
+};
 use crate::server::{ManagedServer, ModelSource, ServerLaunch, ServerState};
 use crate::suggestion::{Suggestion, SuggestionCache};
 use crate::worker::{AssistWorker, Job};
 
 const CACHE_ENTRIES: usize = 256;
-const MAX_LINE_CHARS: usize = 1024;
 const FALLBACK_CTX_SIZE: u32 = 16_384;
 
 /// A buffer at the moment a suggestion is asked for.
@@ -87,6 +84,21 @@ pub enum SkipReason {
     Known,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FixOutcome {
+    Found(Fix),
+    NotFound,
+}
+
+impl FixOutcome {
+    pub fn fix(self) -> Option<Fix> {
+        match self {
+            Self::Found(fix) => Some(fix),
+            Self::NotFound => None,
+        }
+    }
+}
+
 /// Why a request was sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Purpose {
@@ -109,6 +121,8 @@ struct InFlight {
     cache_key: u64,
     context: CursorContext,
     purpose: Purpose,
+    // Keep the latest cumulative stream update until a prefetch becomes visible.
+    partial: Option<Completion>,
     fix: Option<FixPlan>,
     /// A fix's first answer, kept while its confirmation is asked.
     fix_answer: Option<Option<String>>,
@@ -127,7 +141,7 @@ pub struct Assist {
     worker: Option<AssistWorker>,
     server: Option<ManagedServer>,
     in_flight: Option<InFlight>,
-    ready_fix: Option<Fix>,
+    fix_outcome: Option<FixOutcome>,
     next_id: u64,
     failure: Option<String>,
     last_timings: Option<Timings>,
@@ -136,8 +150,7 @@ pub struct Assist {
 }
 
 impl Assist {
-    /// Checks `config` (see [`AssistConfig::validate`]) without starting
-    /// anything.
+    /// Validate the configuration without starting the model.
     pub fn new(config: AssistConfig) -> Result<Self, AssistError> {
         config.validate()?;
         let model = models::model(&config.model);
@@ -149,7 +162,7 @@ impl Assist {
             prefix_lines: config.prefix_lines,
             suffix_lines: config.suffix_lines,
             max_lines: config.line_limit(),
-            max_line_chars: MAX_LINE_CHARS,
+            ..ContextLimits::default()
         };
         Ok(Self {
             model,
@@ -162,7 +175,7 @@ impl Assist {
             worker: None,
             server: None,
             in_flight: None,
-            ready_fix: None,
+            fix_outcome: None,
             next_id: 0,
             failure: None,
             last_timings: None,
@@ -248,6 +261,8 @@ impl Assist {
     /// Cancels any request and stops the worker and the managed server.
     pub fn stop(&mut self) {
         self.in_flight = None;
+        self.fix_outcome = None;
+        self.last_timings = None;
         // The worker first, so its request fails fast rather than on a
         // server that is being killed.
         self.worker = None;
@@ -312,6 +327,13 @@ impl Assist {
         self.limits.max_lines > 1
     }
 
+    /// The managed server exited and needs an explicit restart.
+    pub fn needs_restart(&self) -> bool {
+        self.server
+            .as_ref()
+            .is_some_and(|server| matches!(server.state(), ServerState::Exited(_)))
+    }
+
     pub fn status(&self) -> AssistStatus {
         if self.worker.is_none() {
             return match (&self.failure, self.asleep) {
@@ -331,18 +353,13 @@ impl Assist {
         }
     }
 
-    /// Asks for a suggestion at the snapshot's cursor, cancelling any
-    /// earlier request.
-    /// A prefetch already asking for this spot is kept and answers instead.
+    /// Reuse a matching prefetch or replace the previous request.
     pub fn request(&mut self, snapshot: &Snapshot) -> RequestOutcome {
         self.send(snapshot, Purpose::Show)
     }
 
-    /// Sends the context without generating anything, so the server caches
-    /// the prompt and the next real request is fast. Use it when a buffer
-    /// gains focus or the editor goes idle. Where the cursor isn't somewhere
-    /// to suggest, it sends the context at the end of the cursor line, which
-    /// shares everything before it. Skipped while anything is in flight.
+    /// Prime the prompt cache while idle. Fall back to the end of the line
+    /// if the cursor is outside a valid completion position.
     pub fn warm(&mut self, snapshot: &Snapshot) -> RequestOutcome {
         if self.is_busy() {
             return RequestOutcome::Skipped(SkipReason::Busy);
@@ -350,11 +367,8 @@ impl Assist {
         self.send(snapshot, Purpose::Warm)
     }
 
-    /// Asks for a suggestion at a spot the cursor may reach next, such as the
-    /// end of the suggestion showing, and keeps the answer in the cache. If
-    /// the cursor gets there, [`Assist::request`] answers from the cache, or
-    /// takes over the prefetch if it hasn't finished. Skipped while anything
-    /// is in flight.
+    /// Predict a future cursor position while idle. A matching [`Assist::request`]
+    /// can reuse the stream before it finishes.
     pub fn prefetch(&mut self, snapshot: &Snapshot) -> RequestOutcome {
         if self.is_busy() {
             return RequestOutcome::Skipped(SkipReason::Busy);
@@ -362,9 +376,8 @@ impl Assist {
         self.send(snapshot, Purpose::Prefetch)
     }
 
-    /// Asks for `target`'s lines anew, and keeps the answer as a [`Fix`] if it
-    /// is one: collect it with [`Assist::take_fix`] after [`Assist::poll`].
-    /// Cancels any other request.
+    /// Replace the current request with a fix. After [`Assist::poll`],
+    /// collect the result with [`Assist::take_fix`].
     pub fn request_fix(&mut self, snapshot: &Snapshot, target: &FixTarget) -> RequestOutcome {
         if let Some(skipped) = self.refusal(snapshot) {
             return RequestOutcome::Skipped(skipped);
@@ -391,9 +404,10 @@ impl Assist {
                 },
                 n_predict: self.config.n_predict,
                 max_predict_ms: self.config.max_predict_ms,
+                stream: false,
             },
         });
-        self.ready_fix = None;
+        self.fix_outcome = None;
         self.in_flight = Some(InFlight {
             id,
             buffer_key: snapshot.buffer_key,
@@ -403,15 +417,24 @@ impl Assist {
             context,
             purpose: Purpose::Fix,
             fix: Some(plan),
+            partial: None,
             fix_answer: None,
         });
         RequestOutcome::Sent
     }
 
-    /// The fix the last [`Assist::request_fix`] found, once its answer has
-    /// been polled.
-    pub fn take_fix(&mut self) -> Option<Fix> {
-        self.ready_fix.take()
+    /// What the last [`Assist::request_fix`] came to, once its answer has
+    /// been polled. A fix request cancelled by another request comes to
+    /// nothing.
+    pub fn take_fix(&mut self) -> Option<FixOutcome> {
+        self.fix_outcome.take()
+    }
+
+    /// True while a fix request is waiting for its answer.
+    pub fn is_fixing(&self) -> bool {
+        self.in_flight
+            .as_ref()
+            .is_some_and(|in_flight| in_flight.purpose == Purpose::Fix)
     }
 
     /// Why a request can't go out now, if it can't.
@@ -489,6 +512,16 @@ impl Assist {
         };
         let id = self.next_id;
         self.next_id += 1;
+        // A prefetch may be taken over by a request to show it.
+        let stream = matches!(context.mode, LineMode::Multi { .. })
+            && matches!(purpose, Purpose::Show | Purpose::Prefetch);
+        // Only native llama-server routes enforce the generation time
+        // budget. Keep the configured token cap on compatible endpoints.
+        let allowance = if stream && self.config.api != Api::OpenAi {
+            BLOCK_ALLOWANCE
+        } else {
+            1
+        };
         worker.submit(Job {
             id,
             request: CompletionRequest {
@@ -502,9 +535,13 @@ impl Assist {
                 n_predict: if purpose == Purpose::Warm {
                     0
                 } else {
-                    self.config.n_predict
+                    self.config.n_predict.saturating_mul(allowance)
                 },
-                max_predict_ms: self.config.max_predict_ms,
+                max_predict_ms: self
+                    .config
+                    .max_predict_ms
+                    .saturating_mul(u64::from(allowance)),
+                stream,
             },
         });
         self.in_flight = Some(InFlight {
@@ -516,6 +553,7 @@ impl Assist {
             context,
             purpose,
             fix: None,
+            partial: None,
             fix_answer: None,
         });
         RequestOutcome::Sent
@@ -529,16 +567,16 @@ impl Assist {
                 .is_none_or(|server| server.state() == ServerState::Ready)
     }
 
-    /// Collects the answer to the latest request, if it has arrived and
-    /// left anything worth showing. Answers to cancelled requests are dropped.
+    /// Return the latest complete lines from the active request. Each
+    /// stream update includes previous lines and keeps the original anchor.
     pub fn poll(&mut self) -> Option<Suggestion> {
         let mut ready = None;
         while let Some(event) = self.worker.as_ref().and_then(AssistWorker::try_recv) {
-            if self
-                .in_flight
-                .as_ref()
-                .is_none_or(|in_flight| in_flight.id != event.id)
-            {
+            let Some(flight) = self.in_flight.as_mut().filter(|f| f.id == event.id) else {
+                continue;
+            };
+            if event.partial {
+                flight.partial = event.result.ok();
                 continue;
             }
             let Some(in_flight) = self.in_flight.take() else {
@@ -547,7 +585,8 @@ impl Assist {
             match event.result {
                 Ok(completion) => {
                     self.failure = None;
-                    if completion.timings.is_some() {
+                    // Keep timings specific to foreground requests.
+                    if matches!(in_flight.purpose, Purpose::Show | Purpose::Fix) {
                         self.last_timings = completion.timings;
                     }
                     if in_flight.purpose == Purpose::Warm {
@@ -558,25 +597,38 @@ impl Assist {
                         continue;
                     }
                     let text = finish_completion(&completion, &in_flight.context);
-                    // Remember "nothing" too, so this spot isn't asked again.
+                    // Cache empty answers to avoid repeated requests at the same spot.
                     self.cache
                         .insert(in_flight.cache_key, text.clone().unwrap_or_default());
                     if in_flight.purpose == Purpose::Prefetch {
                         continue;
                     }
-                    ready = text.map(|text| {
-                        placed(
+                    if let Some(text) = text {
+                        ready = Some(placed(
                             &text,
                             &in_flight.context,
                             in_flight.buffer_key,
                             in_flight.version,
                             in_flight.anchor,
-                        )
-                    });
+                        ));
+                    }
                 }
                 Err(AssistError::Cancelled) => {}
                 Err(error) => self.failure = Some(error.to_string()),
             }
+        }
+        if let Some(flight) = &mut self.in_flight
+            && flight.purpose == Purpose::Show
+            && let Some(completion) = flight.partial.take()
+            && let Some(text) = finish_partial_completion(&completion, &flight.context)
+        {
+            return Some(placed(
+                &text,
+                &flight.context,
+                flight.buffer_key,
+                flight.version,
+                flight.anchor,
+            ));
         }
         ready
     }
@@ -609,6 +661,7 @@ impl Assist {
                     },
                     n_predict: self.config.n_predict,
                     max_predict_ms: self.config.max_predict_ms,
+                    stream: false,
                 },
             });
             self.in_flight = Some(InFlight {
@@ -626,12 +679,15 @@ impl Assist {
             Some(first) => (first.as_deref(), answer.as_deref()),
             None => (answer.as_deref(), None),
         };
-        self.ready_fix = plan.finish(
-            first,
-            blind,
-            &in_flight.context,
-            in_flight.buffer_key,
-            in_flight.version,
+        self.fix_outcome = Some(
+            plan.finish(
+                first,
+                blind,
+                &in_flight.context,
+                in_flight.buffer_key,
+                in_flight.version,
+            )
+            .map_or(FixOutcome::NotFound, FixOutcome::Found),
         );
     }
 
@@ -643,8 +699,7 @@ impl Assist {
         self.in_flight = None;
     }
 
-    /// Cancels a request to show a suggestion, as when the cursor leaves its
-    /// spot. A warm-up or prefetch runs on: the cursor may be headed for it.
+    /// Cancel visible suggestions on cursor movement. A prefetch may still match.
     pub fn cancel_request(&mut self) {
         if self
             .in_flight
@@ -655,7 +710,14 @@ impl Assist {
         }
     }
 
-    /// True while an answer is awaited; poll until it isn't.
+    /// Foreground work only. Warm-ups and prefetches stay out of the UI.
+    pub fn is_generating(&self) -> bool {
+        self.in_flight
+            .as_ref()
+            .is_some_and(|job| matches!(job.purpose, Purpose::Show | Purpose::Fix))
+    }
+
+    /// Keep polling while any request is in flight.
     pub fn is_busy(&self) -> bool {
         self.in_flight.is_some()
     }
@@ -775,14 +837,13 @@ mod tests {
 
     fn settle(assist: &mut Assist) -> Option<Suggestion> {
         let deadline = Instant::now() + Duration::from_secs(5);
+        let mut latest = None;
         while assist.is_busy() {
-            if let Some(suggestion) = assist.poll() {
-                return Some(suggestion);
-            }
+            latest = assist.poll().or(latest);
             assert!(Instant::now() < deadline, "no answer");
             thread::sleep(Duration::from_millis(2));
         }
-        None
+        latest
     }
 
     #[test]
@@ -800,6 +861,20 @@ mod tests {
         }
         assert_eq!(backend.seen().len(), 1);
         assert_eq!(assist.status(), AssistStatus::Ready);
+    }
+
+    #[test]
+    fn a_prefetch_without_a_closer_cannot_swallow_an_auto_pair() {
+        let (mut assist, backend) = started(vec![Reply::Text("x);"), Reply::Text("y);")]);
+        let bare = snapshot("foo(", Pos::new(0, 4));
+        let paired = snapshot("foo()", Pos::new(0, 4));
+        assert_eq!(assist.prefetch(&bare), RequestOutcome::Sent);
+        assert_eq!(assist.request(&paired), RequestOutcome::Sent);
+        let suggestion = settle(&mut assist).unwrap();
+        assert_eq!(suggestion.consumed(), 1);
+        // The worker may have been cancelled before it picked up the first job.
+        assert_eq!(backend.seen().last().unwrap().context.line_suffix, ")");
+        assert_eq!(assist.request(&bare), RequestOutcome::Sent);
     }
 
     #[test]
@@ -827,6 +902,92 @@ mod tests {
             RequestOutcome::Cached(cached) => assert_eq!(cached.text(), "a();\n    b();"),
             other => panic!("expected a cache hit, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn several_lines_show_as_they_arrive() {
+        let (mut assist, backend) = started(vec![
+            Reply::StreamThenHang(&["a();\n", "    b", "();\n    c"]),
+            Reply::Stream(&["x();\n", "    y();"]),
+        ]);
+        let snap = snapshot("fn main() {\n    \n}\n", Pos::new(1, 4));
+        assert_eq!(assist.request(&snap), RequestOutcome::Sent);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut shown = Vec::new();
+        while shown.last().map(String::as_str) != Some("a();\n    b();") {
+            if let Some(suggestion) = assist.poll() {
+                assert!(suggestion.applies_at(1, 3, Pos::new(1, 4)));
+                shown.push(suggestion.text().to_string());
+            }
+            assert!(Instant::now() < deadline, "only {shown:?} arrived");
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(
+            shown
+                .iter()
+                .all(|text| text == "a();" || text == "a();\n    b();"),
+            "an unfinished line never shows: {shown:?}"
+        );
+        assert!(assist.is_busy(), "the rest is still on its way");
+        assert!(backend.seen()[0].stream);
+
+        // The finished answer arrives the same way, and is the one cached.
+        let other = snapshot("fn main() {\n    \n\n}\n", Pos::new(1, 4));
+        assert_eq!(assist.request(&other), RequestOutcome::Sent);
+        assert_eq!(settle(&mut assist).unwrap().text(), "x();\n    y();");
+        match assist.request(&other) {
+            RequestOutcome::Cached(cached) => assert_eq!(cached.text(), "x();\n    y();"),
+            outcome => panic!("expected a cache hit, got {outcome:?}"),
+        }
+        assert!(
+            !matches!(assist.request(&snap), RequestOutcome::Cached(_)),
+            "a cancelled stream caches nothing"
+        );
+    }
+
+    #[test]
+    fn one_line_requests_and_fixes_are_not_streamed() {
+        let (mut assist, backend) = started(vec![Reply::Text("42;")]);
+        assist.set_multiline(false);
+        assist.request(&snapshot("let x = ", Pos::new(0, 8)));
+        settle(&mut assist);
+        assert!(!backend.seen()[0].stream);
+    }
+
+    #[test]
+    fn streamed_requests_have_room_to_finish_a_block() {
+        let (mut assist, backend) = started(vec![Reply::Text("a();"), Reply::Text("42;")]);
+        let snap = snapshot("fn main() {\n    \n}\n", Pos::new(1, 4));
+        assist.request(&snap);
+        settle(&mut assist);
+        assist.set_multiline(false);
+        assist.request(&snapshot("let x = ", Pos::new(0, 8)));
+        settle(&mut assist);
+        let seen = backend.seen();
+        let defaults = AssistConfig::default();
+        let allowance = BLOCK_ALLOWANCE;
+        assert_eq!(seen[0].n_predict, defaults.n_predict * allowance);
+        assert_eq!(
+            seen[0].max_predict_ms,
+            defaults.max_predict_ms * u64::from(allowance)
+        );
+        assert_eq!(seen[1].n_predict, defaults.n_predict);
+        assert_eq!(seen[1].max_predict_ms, defaults.max_predict_ms);
+
+        // OpenAI-style servers stream but keep the usual token budget.
+        let backend = ScriptedBackend::new([Reply::Text("a();")]);
+        let mut assist = Assist::new(AssistConfig {
+            api: Api::OpenAi,
+            ..config()
+        })
+        .unwrap();
+        assist
+            .start_with_backend(Box::new(backend.clone()))
+            .unwrap();
+        assist.request(&snap);
+        settle(&mut assist);
+        assert!(backend.seen()[0].stream);
+        assert_eq!(backend.seen()[0].n_predict, defaults.n_predict);
     }
 
     #[test]
@@ -926,7 +1087,10 @@ mod tests {
         };
         assert_eq!(assist.request_fix(&snap, &target), RequestOutcome::Sent);
         settle(&mut assist);
-        let fix = assist.take_fix().expect("a confirmed typo");
+        let fix = assist
+            .take_fix()
+            .and_then(FixOutcome::fix)
+            .expect("a confirmed typo");
         assert_eq!(fix.new, ["    show(state);"]);
         let seen = backend.seen();
         assert_eq!(seen.len(), 2);
@@ -959,7 +1123,10 @@ mod tests {
         };
         assert_eq!(assist.request_fix(&snap, &target), RequestOutcome::Sent);
         assert!(settle(&mut assist).is_none(), "a fix is no suggestion");
-        let fix = assist.take_fix().expect("a typo fix");
+        let fix = assist
+            .take_fix()
+            .and_then(FixOutcome::fix)
+            .expect("a typo fix");
         assert_eq!(fix.kind, FixKind::Typo);
         assert_eq!(
             (fix.start_line, fix.old.as_slice()),
@@ -971,7 +1138,11 @@ mod tests {
 
         assist.request_fix(&snap, &target);
         settle(&mut assist);
-        assert!(assist.take_fix().is_none(), "different code is no fix");
+        assert_eq!(
+            assist.take_fix(),
+            Some(FixOutcome::NotFound),
+            "different code is no fix"
+        );
 
         let diagnostic = FixTarget {
             lines: 2..3,
@@ -979,7 +1150,8 @@ mod tests {
         };
         assist.request_fix(&snap, &diagnostic);
         settle(&mut assist);
-        assert_eq!(assist.take_fix().unwrap().kind, FixKind::Diagnostic);
+        let fix = assist.take_fix().and_then(FixOutcome::fix).unwrap();
+        assert_eq!(fix.kind, FixKind::Diagnostic);
         assert!(
             backend.seen()[2]
                 .context
@@ -1021,6 +1193,28 @@ mod tests {
             assist.prefetch(&next),
             RequestOutcome::Skipped(SkipReason::Known)
         );
+    }
+
+    #[test]
+    fn promoting_a_prefetch_reuses_finished_lines_before_the_stream_ends() {
+        let (mut assist, backend) = started(vec![Reply::StreamThenHang(&["a();\n    b"])]);
+        let next = snapshot("fn main() {\n    \n}\n", Pos::new(1, 4));
+        assert_eq!(assist.prefetch(&next), RequestOutcome::Sent);
+        assert!(!assist.is_generating());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while assist.in_flight.as_ref().unwrap().partial.is_none() {
+            assert!(assist.poll().is_none());
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(2));
+        }
+        let shown = Snapshot { version: 5, ..next };
+        assert_eq!(assist.request(&shown), RequestOutcome::Sent);
+        assert!(assist.is_generating());
+        let suggestion = assist.poll().unwrap();
+        assert_eq!(suggestion.text(), "a();");
+        assert_eq!(suggestion.version, 5);
+        assert!(assist.poll().is_none());
+        assert_eq!(backend.seen().len(), 1);
     }
 
     #[test]

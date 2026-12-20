@@ -634,9 +634,9 @@ dependencies = [
 
 [[package]]
 name = "minui"
-version = "0.8.2"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "01bebee450f71dd45b723b280489dcffaaf11a1214a544fc7bbdb67ac70634a2"
+checksum = "b7b78d29248e0ca7d844262d460c4bb4563d2739a5c43a35d9ac5b980bf401c8"
 dependencies = [
  "arboard",
  "crokey",

@@ -416,6 +416,8 @@ impl EditorState {
                     );
                 }
             }
+            InputAction::AssistRequest => self.trigger_assist(),
+            InputAction::AssistDismiss => self.dismiss_assist(),
             InputAction::AssistAcceptWord => {
                 self.accept_assist_suggestion(AcceptPart::Word, viewport_width_cells, text_vh);
             }
@@ -1335,6 +1337,8 @@ fn action_modes(action: &InputAction) -> Option<&'static [EditorMode]> {
         | A::CompletionAccept
         | A::CompletionCancel
         | A::SnippetNext
+        | A::AssistRequest
+        | A::AssistDismiss
         | A::AssistAcceptWord
         | A::AssistAcceptLine => INSERT,
         A::Paste(_) | A::TriggerSymbolInfo => NORMAL_OR_INSERT,

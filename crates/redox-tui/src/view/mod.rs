@@ -20,6 +20,7 @@ use crate::app::{EditorState, FramePerfSample};
 use crate::config::SidebarPosition;
 use crate::ui::helpers::{PartialWindow, proportional_size};
 use crate::ui::render::LineViewport;
+use crate::ui::style::dim_foreground_color;
 use crate::ui::text_style::TextStyle;
 use crate::ui::widgets::panel::PanelSide;
 use crate::ui::widgets::popup::{MousePopup, PopupLayout, PopupMouseLayout, popup_occludes_cursor};
@@ -548,18 +549,33 @@ pub(crate) fn draw_editor_overlays(
         state.mouse.popups.push(mouse);
     } else if let Some(popup) = state.completion_popup() {
         if let Some(context) = &cursor.context {
-            if let Some(preview) = state.completion_preview() {
-                draw_completion_preview_at(
-                    state,
-                    style,
-                    background_style,
-                    window,
-                    context,
-                    &preview,
-                )?;
+            let preview = state.completion_preview();
+            let rows =
+                state.completion_rows(preview.as_ref().map_or(0, CompletionPreview::extra_rows));
+            if let Some(preview) = preview {
+                if preview.suggestion.is_some() {
+                    draw_assist_preview(
+                        state,
+                        style,
+                        background_style,
+                        window,
+                        context,
+                        preview,
+                        rows.preview,
+                    )?;
+                } else {
+                    draw_completion_preview_at(
+                        state,
+                        style,
+                        background_style,
+                        window,
+                        context,
+                        &preview,
+                    )?;
+                }
             }
-            let mouse =
-                draw_completion_popup(&popup, style, window, context.x, context.y, context.height)?;
+            let top = context.bottom.saturating_sub(context.height);
+            let mouse = draw_completion_popup(&popup, style, window, context.x, top, rows)?;
             state.mouse.popups.extend(mouse);
             cursor_spec = (!panel_is_focused(state)).then(|| context.spec());
         }
@@ -567,7 +583,16 @@ pub(crate) fn draw_editor_overlays(
         hide_editor_cursor = true;
     } else if let Some(context) = &cursor.context {
         if let Some(preview) = state.assist_preview() {
-            draw_assist_preview(state, style, background_style, window, context, preview)?;
+            let room = context.bottom.saturating_sub(context.y + 1) as usize;
+            draw_assist_preview(
+                state,
+                style,
+                background_style,
+                window,
+                context,
+                preview,
+                room,
+            )?;
         } else if let Some(fix) = state.assist_fix_view() {
             draw_assist_fix(state.active_cursor_pos().line, style, window, context, &fix)?;
         }
@@ -665,7 +690,7 @@ pub(crate) fn draw_completion_preview_at(
     background_style: &UiStyle,
     window: &mut dyn Window,
     context: &CursorContext,
-    preview: &CompletionPreview,
+    preview: &CompletionPreview<'_>,
 ) -> minui::Result<()> {
     // Stop at the active pane's right edge so a long preview never draws over a neighbour.
     let available_width = context
@@ -722,32 +747,86 @@ pub(crate) fn draw_completion_preview_at(
     Ok(())
 }
 
-/// Draws a suggestion: its first line at the cursor, and each further line in
-/// the gap the buffer left under the cursor row. Lines that don't fit in the
-/// pane are counted at the end of the last one that does.
+fn mark_hidden_lines(line: &mut String, hidden: usize, scroll: usize, width: usize) {
+    use crate::ui::helpers::text_width;
+    use crate::ui::widgets::popup::clip_text_to_cells;
+
+    let scroll = scroll.min(u16::MAX as usize);
+    let plural = if hidden == 1 { "" } else { "s" };
+    let mut label = format!("… +{hidden} line{plural}");
+    if text_width(&label) > width {
+        label = format!("+{hidden}");
+    }
+    if text_width(&label) > width {
+        label = "…".into();
+    }
+    let available = width.saturating_sub(text_width(&label));
+    let end = scroll.saturating_add(available.saturating_sub(1));
+    let clipped = clip_text_to_cells(line.trim_end(), end);
+    let used = text_width(&clipped);
+    *line = clipped;
+    line.extend(std::iter::repeat_n(' ', scroll.saturating_sub(used)));
+    if used > scroll && available > 0 {
+        line.push(' ');
+    }
+    line.push_str(&label);
+}
+
 fn draw_assist_preview(
     state: &EditorState,
     style: &UiStyle,
     background_style: &UiStyle,
     window: &mut dyn Window,
     context: &CursorContext,
-    mut preview: CompletionPreview,
+    mut preview: CompletionPreview<'_>,
+    room: usize,
 ) -> minui::Result<()> {
-    let mut lines = state.assist_ghost_lines();
-    let room = context.bottom.saturating_sub(context.y).saturating_sub(1) as usize;
-    let hidden = lines.len().saturating_sub(room);
-    lines.truncate(room);
+    let mut lines = preview.ghost_lines(room);
+    let hidden = preview.extra_rows().saturating_sub(lines.len());
+    let edge = context.content_x.saturating_add(context.text_w);
     if hidden > 0 {
-        let last = lines.last_mut().unwrap_or(&mut preview.text);
-        if !last.is_empty() {
-            last.push(' ');
+        if let Some(last) = lines.last_mut() {
+            mark_hidden_lines(last, hidden, context.scroll_x, context.text_w as usize);
+        } else {
+            mark_hidden_lines(
+                &mut preview.text,
+                hidden,
+                0,
+                edge.saturating_sub(context.x) as usize,
+            );
         }
-        let plural = if hidden == 1 { "" } else { "s" };
-        last.push_str(&format!("… +{hidden} line{plural}"));
     }
-    draw_completion_preview_at(state, style, background_style, window, context, &preview)?;
+    let now = Instant::now();
+    let ghost = |row| {
+        let base = style.completion_ghost;
+        let accent = state.assist_row_accent(row, now);
+        base.with_colors(
+            dim_foreground_color(base.fg, style.theme.light_blue, accent * 0.45),
+            base.bg,
+        )
+    };
+    // A block can start on the next row, leaving the old closer uncovered.
+    let consumed = preview
+        .suggestion
+        .map_or(0, |s| s.consumed())
+        .min(edge.saturating_sub(context.x) as usize);
+    for x in context.x..context.x + consumed as u16 {
+        window.write_str_styled(context.y, x, " ", style.editor_text.into())?;
+    }
+    let preview_style = UiStyle {
+        completion_ghost: ghost(0),
+        ..*style
+    };
+    draw_completion_preview_at(
+        state,
+        &preview_style,
+        background_style,
+        window,
+        context,
+        &preview,
+    )?;
     // Spaces the suggestion replaces sit just left of the cursor.
-    let replaced = state.assist_replaced() as u16;
+    let replaced = preview.suggestion.map_or(0, |s| s.replaced()) as u16;
     for x in context.x.saturating_sub(replaced)..context.x {
         if x >= context.content_x {
             window.write_str_styled(context.y, x, "·", style.completion_deleted.into())?;
@@ -764,8 +843,8 @@ fn draw_assist_preview(
         width: context.text_w,
         height: context.bottom,
     };
-    for (row, line) in (context.y + 1..).zip(&lines) {
-        text_area.write_str_styled(row, 0, line, style.completion_ghost.into())?;
+    for (index, (row, line)) in (context.y + 1..).zip(&lines).enumerate() {
+        text_area.write_str_styled(row, 0, line, ghost(index + 1).into())?;
     }
     Ok(())
 }

@@ -40,6 +40,10 @@ pub struct CompletionRequest {
     pub n_predict: u32,
     /// Generation time limit, counted once the first line is done.
     pub max_predict_ms: u64,
+    /// Report the answer as it is generated, through
+    /// [`CompletionBackend::complete_streaming`]. Worth it for answers of
+    /// several lines that someone is waiting to see.
+    pub stream: bool,
 }
 
 /// Where the time went, as the server reports it.
@@ -78,6 +82,23 @@ pub trait CompletionBackend: Send {
         request: &CompletionRequest,
         cancel: &CancelToken,
     ) -> Result<Completion, AssistError>;
+
+    /// Like [`complete`](Self::complete), and when `request.stream` is set,
+    /// calls `progress` with the answer so far each time it grows. A backend
+    /// that can't stream answers all at once.
+    ///
+    /// Once `progress` returns false the answer ends there, marked
+    /// [`cut_short`](Completion::cut_short): the text so far, perhaps with a
+    /// line still unfinished.
+    fn complete_streaming(
+        &mut self,
+        request: &CompletionRequest,
+        cancel: &CancelToken,
+        progress: &mut dyn FnMut(&str) -> bool,
+    ) -> Result<Completion, AssistError> {
+        let _ = progress;
+        self.complete(request, cancel)
+    }
 }
 
 /// Talks to llama-server, or any server with an OpenAI-style completions API.
@@ -131,21 +152,149 @@ impl CompletionBackend for HttpBackend {
         request: &CompletionRequest,
         cancel: &CancelToken,
     ) -> Result<Completion, AssistError> {
+        self.complete_streaming(request, cancel, &mut |_| true)
+    }
+
+    fn complete_streaming(
+        &mut self,
+        request: &CompletionRequest,
+        cancel: &CancelToken,
+        progress: &mut dyn FnMut(&str) -> bool,
+    ) -> Result<Completion, AssistError> {
         let (route, body) = self.route_and_body(request);
-        let response = http::post_json(&self.endpoint, route, &body, self.timeout, Some(cancel))?;
+        // Only llama-server's native routes omit the partial word.
+        let word = match self.api {
+            Api::OpenAi => "",
+            _ => partial_word(&request.context.prompt),
+        };
+        let mut stream = CompletionStream::default();
+        let response = if request.stream {
+            http::post_json_streaming(
+                &self.endpoint,
+                route,
+                &body,
+                self.timeout,
+                Some(cancel),
+                &mut |field, value| {
+                    if stream.take(self.api, field, value)
+                        && !progress(unhealed(&stream.text, word))
+                    {
+                        stream.stopped = true;
+                    }
+                    // No need to wait for HTTP EOF after a terminal event.
+                    !stream.stopped && stream.end.is_none() && stream.error.is_none()
+                },
+            )?
+        } else {
+            http::post_json(&self.endpoint, route, &body, self.timeout, Some(cancel))?
+        };
         if !(200..300).contains(&response.status) {
             return Err(AssistError::Http {
                 status: response.status,
                 message: error_message(&response.body),
             });
         }
-        match self.api {
-            Api::Infill | Api::Completion => {
-                let completion = parse_llama_response(&response.body)?;
-                Ok(unheal(completion, partial_word(&request.context.prompt)))
+        // Servers that ignore the streaming flag can still return JSON.
+        let completion = if request.stream && response.body.is_empty() {
+            stream.finish()?
+        } else {
+            match self.api {
+                Api::Infill | Api::Completion => parse_llama_response(&response.body)?,
+                Api::OpenAi => parse_openai_response(&response.body)?,
             }
-            Api::OpenAi => parse_openai_response(&response.body),
+        };
+        Ok(unheal(completion, word))
+    }
+}
+
+/// Accumulate server-sent events until the server finishes or the worker
+/// has enough complete lines to settle the suggestion.
+#[derive(Debug, Default)]
+struct CompletionStream {
+    text: String,
+    /// The last event, once it has arrived.
+    end: Option<(bool, Option<Timings>)>,
+    /// We stopped reading before the last event: the answer was already
+    /// long enough.
+    stopped: bool,
+    error: Option<AssistError>,
+}
+
+impl CompletionStream {
+    /// Takes one field of an event. True when the text grew.
+    fn take(&mut self, api: Api, field: &str, value: &str) -> bool {
+        if self.end.is_some() || self.error.is_some() {
+            return false;
         }
+        match field {
+            "data" if api == Api::OpenAi && value.trim() == "[DONE]" => {
+                self.end = Some((false, None));
+                false
+            }
+            "data" => {
+                let event: Value = match serde_json::from_str(value) {
+                    Ok(event) => event,
+                    Err(error) => {
+                        self.error = Some(AssistError::Decode(error.to_string()));
+                        return false;
+                    }
+                };
+                if event.get("error").is_some() {
+                    self.error = Some(AssistError::Decode(error_message(value.as_bytes())));
+                    return false;
+                }
+                let (piece, cut_short) = match api {
+                    Api::Infill | Api::Completion => (
+                        event.get("content"),
+                        (event["stop"] == true).then(|| event["stop_type"] == "limit"),
+                    ),
+                    Api::OpenAi => {
+                        // Some servers send a usage-only event with no choices.
+                        let Some(choice) = event.pointer("/choices/0") else {
+                            if !event["choices"].as_array().is_some_and(Vec::is_empty) {
+                                self.error =
+                                    Some(AssistError::Decode("missing completion choice".into()));
+                            }
+                            return false;
+                        };
+                        let reason = choice["finish_reason"].as_str();
+                        (choice.get("text"), reason.map(|r| r == "length"))
+                    }
+                };
+                let piece = piece.and_then(Value::as_str).unwrap_or_default();
+                self.text.push_str(piece);
+                if let Some(cut_short) = cut_short {
+                    self.end = Some((cut_short, event.get("timings").and_then(parse_timings)));
+                }
+                !piece.is_empty()
+            }
+            "error" => {
+                self.error = Some(AssistError::Decode(error_message(value.as_bytes())));
+                false
+            }
+            _ => false,
+        }
+    }
+
+    fn finish(self) -> Result<Completion, AssistError> {
+        if let Some(error) = self.error {
+            return Err(error);
+        }
+        if self.stopped && self.end.is_none() {
+            return Ok(Completion {
+                text: self.text,
+                cut_short: true,
+                timings: None,
+            });
+        }
+        let (cut_short, timings) = self.end.ok_or_else(|| {
+            AssistError::Decode("the answer stopped arriving before it ended".to_string())
+        })?;
+        Ok(Completion {
+            text: self.text,
+            cut_short,
+            timings,
+        })
     }
 }
 
@@ -183,13 +332,15 @@ fn starts_with_grammar(word: &str) -> String {
 /// Drops the partial word from the front of an answer to a healed prompt.
 fn unheal(mut completion: Completion, word: &str) -> Completion {
     if !word.is_empty() {
-        completion.text = completion
-            .text
-            .strip_prefix(word)
-            .unwrap_or_default()
-            .to_string();
+        completion.text = unhealed(&completion.text, word).to_string();
     }
     completion
+}
+
+/// `text` without `word` in front, or nothing if it doesn't start with it
+/// (yet: an answer still arriving may not have got that far).
+fn unhealed<'a>(text: &'a str, word: &str) -> &'a str {
+    text.strip_prefix(word).unwrap_or_default()
 }
 
 /// Adds the grammar for a healed prompt, if the cursor is partway through a
@@ -206,11 +357,11 @@ fn heal(body: &mut Value, context: &CursorContext) {
 /// suggestions that were less often right or complete on real code, and a
 /// different answer each time a spot was asked about. The `infill` sampler
 /// stays, so the model's own end of text ends the answer.
-fn llama_sampling(body: &mut Value) {
+fn llama_sampling(body: &mut Value, stream: bool) {
     body["samplers"] = json!(["top_k", "infill"]);
     body["top_k"] = json!(1);
     body["cache_prompt"] = json!(true);
-    body["stream"] = json!(false);
+    body["stream"] = json!(stream);
 }
 
 fn n_indent(context: &CursorContext) -> usize {
@@ -241,7 +392,7 @@ pub(crate) fn infill_body(request: &CompletionRequest) -> Value {
         "stop": stops(context, &[]),
         "t_max_predict_ms": request.max_predict_ms,
     });
-    llama_sampling(&mut body);
+    llama_sampling(&mut body, request.stream);
     heal(&mut body, context);
     body
 }
@@ -259,7 +410,7 @@ pub(crate) fn completion_body(template: FimTemplate, request: &CompletionRequest
         "stop": stops(context, template.stop_sequences()),
         "t_max_predict_ms": request.max_predict_ms,
     });
-    llama_sampling(&mut body);
+    llama_sampling(&mut body, request.stream);
     heal(&mut body, context);
     body
 }
@@ -282,7 +433,7 @@ pub(crate) fn openai_body(
         "max_tokens": request.n_predict.max(1),
         "stop": stops,
         "temperature": 0.0,
-        "stream": false,
+        "stream": request.stream,
     })
 }
 
@@ -375,6 +526,7 @@ mod tests {
             }],
             n_predict: 64,
             max_predict_ms: 500,
+            stream: false,
         }
     }
 
@@ -499,6 +651,208 @@ mod tests {
 
         let requests = server.requests();
         assert!(requests[0].starts_with("POST /infill "));
+    }
+
+    /// A chunked event stream of llama-server's, one event per chunk.
+    fn event_stream(events: &[&str]) -> Vec<u8> {
+        let mut raw = String::from(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n",
+        );
+        for event in events {
+            let chunk = format!("data: {event}\n\n");
+            raw.push_str(&format!("{:x}\r\n{chunk}\r\n", chunk.len()));
+        }
+        raw.push_str("0\r\n\r\n");
+        raw.into_bytes()
+    }
+
+    #[test]
+    fn native_streams_still_strip_the_grammar_prefix_and_keep_timings() {
+        let mut stream = CompletionStream::default();
+        let raw = event_stream(&[
+            r#"{"content":"en","stop":false}"#,
+            r#"{"content":"try(key);\n","stop":false}"#,
+            r#"{"content":"","stop":true,"stop_type":"eos","timings":{"prompt_n":7}}"#,
+        ]);
+        let mut shown = Vec::new();
+        http::read_response(
+            &mut raw.as_slice(),
+            Some(&mut |field, value| {
+                if stream.take(Api::Infill, field, value) {
+                    shown.push(unhealed(&stream.text, "en").to_string());
+                }
+                stream.end.is_none()
+            }),
+        )
+        .unwrap();
+        assert_eq!(shown, ["", "try(key);\n"]);
+        let result = unheal(stream.finish().unwrap(), "en");
+        assert_eq!(result.text, shown[1]);
+        assert!(!result.cut_short);
+        assert_eq!(result.timings.unwrap().prompt_tokens, 7);
+    }
+
+    #[test]
+    fn openai_streams_keep_partial_words_and_report_token_limits() {
+        let mut req = mid_word("counts.en");
+        req.stream = true;
+        let body = openai_body(FimTemplate::Qwen, "qwen", &req);
+        assert_eq!(body["stream"], true);
+        assert!(body["prompt"].as_str().unwrap().ends_with("counts.en"));
+
+        let mut stream = CompletionStream::default();
+        let raw = event_stream(&[
+            r#"{"choices":[{"text":"entry(é);\n","finish_reason":null}]}"#,
+            r#"{"choices":[{"text":"next","finish_reason":"length"}]}"#,
+            "[DONE]",
+        ]);
+        let mut shown = Vec::new();
+        http::read_response(
+            &mut raw.as_slice(),
+            Some(&mut |field, value| {
+                if stream.take(Api::OpenAi, field, value) {
+                    shown.push(stream.text.clone());
+                }
+                stream.end.is_none()
+            }),
+        )
+        .unwrap();
+        assert_eq!(shown, ["entry(é);\n", "entry(é);\nnext"]);
+        let result = stream.finish().unwrap();
+        assert!(result.cut_short);
+        assert_eq!(result.text, shown[1]);
+    }
+
+    #[test]
+    fn openai_streams_require_a_terminal_event() {
+        let mut stream = CompletionStream::default();
+        assert!(stream.take(Api::OpenAi, "data", r#"{"choices":[{"text":"42"}]}"#));
+        assert!(!stream.take(Api::OpenAi, "data", r#"{"choices":[],"usage":{}}"#));
+        assert!(!stream.take(Api::OpenAi, "data", "[DONE]"));
+        let result = stream.finish().unwrap();
+        assert_eq!(result.text, "42");
+        assert!(!result.cut_short);
+
+        for data in [
+            r#"{"choices":[{"text":"unfinished"}]}"#,
+            r#"{"error":{"message":"failed"}}"#,
+            "invalid json",
+        ] {
+            let mut stream = CompletionStream::default();
+            stream.take(Api::OpenAi, "data", data);
+            assert!(matches!(stream.finish(), Err(AssistError::Decode(_))));
+        }
+    }
+
+    #[test]
+    fn streamed_answers_report_their_progress() {
+        let server = serve(vec![event_stream(&[
+            r#"{"content":"if","stop":false}"#,
+            r#"{"content":" x {\n","stop":false}"#,
+            r#"{"content":"    y","stop":false}"#,
+            r#"{"content":"","stop":true,"stop_type":"limit","timings":{"prompt_n":7,"predicted_n":3}}"#,
+        ])]);
+        let mut backend = HttpBackend::new(
+            server.endpoint.clone(),
+            Api::Infill,
+            FimTemplate::Qwen,
+            "unused",
+            Duration::from_secs(5),
+        );
+        let mut request = request(LineMode::Multi { max_lines: 8 });
+        request.stream = true;
+        let mut seen = Vec::new();
+        let completion = backend
+            .complete_streaming(&request, &CancelToken::new(), &mut |text| {
+                seen.push(text.to_string());
+                true
+            })
+            .unwrap();
+        assert_eq!(seen, ["if", "if x {\n", "if x {\n    y"]);
+        assert_eq!(completion.text, "if x {\n    y");
+        assert!(completion.cut_short);
+        assert_eq!(completion.timings.unwrap().prompt_tokens, 7);
+        assert!(server.requests()[0].contains(r#""stream":true"#));
+    }
+
+    #[test]
+    fn streamed_answers_lose_the_partial_word_as_they_arrive() {
+        let server = serve(vec![event_stream(&[
+            r#"{"content":"e","stop":false}"#,
+            r#"{"content":"ntry","stop":false}"#,
+            r#"{"content":"(w)","stop":true,"stop_type":"eos"}"#,
+        ])]);
+        let mut backend = HttpBackend::new(
+            server.endpoint.clone(),
+            Api::Infill,
+            FimTemplate::Qwen,
+            "unused",
+            Duration::from_secs(5),
+        );
+        let mut request = mid_word("counts.en");
+        request.stream = true;
+        let mut seen = Vec::new();
+        let completion = backend
+            .complete_streaming(&request, &CancelToken::new(), &mut |text| {
+                seen.push(text.to_string());
+                true
+            })
+            .unwrap();
+        assert_eq!(seen, ["", "try", "try(w)"]);
+        assert_eq!(completion.text, "try(w)");
+        assert!(!completion.cut_short);
+    }
+
+    #[test]
+    fn a_stream_ends_once_the_answer_is_long_enough() {
+        let server = serve(vec![event_stream(&[
+            r#"{"content":"a();\n","stop":false}"#,
+            r#"{"content":"b();\n","stop":false}"#,
+            r#"{"content":"c","stop":false}"#,
+            r#"{"content":"","stop":true,"stop_type":"eos"}"#,
+        ])]);
+        let mut backend = HttpBackend::new(
+            server.endpoint.clone(),
+            Api::Infill,
+            FimTemplate::Qwen,
+            "unused",
+            Duration::from_secs(5),
+        );
+        let mut request = request(LineMode::Multi { max_lines: 8 });
+        request.stream = true;
+        let mut calls = 0;
+        let completion = backend
+            .complete_streaming(&request, &CancelToken::new(), &mut |text| {
+                calls += 1;
+                !text.contains("b();")
+            })
+            .unwrap();
+        assert_eq!(calls, 2, "nothing is read after the answer is enough");
+        assert_eq!(completion.text, "a();\nb();\n");
+        assert!(completion.cut_short);
+    }
+
+    #[test]
+    fn a_stream_that_breaks_off_or_reports_an_error_fails() {
+        for events in [
+            &[r#"{"content":"a","stop":false}"#][..],
+            &[r#"{"error":{"message":"out of memory"}}"#][..],
+        ] {
+            let server = serve(vec![event_stream(events)]);
+            let mut backend = HttpBackend::new(
+                server.endpoint.clone(),
+                Api::Infill,
+                FimTemplate::Qwen,
+                "unused",
+                Duration::from_secs(5),
+            );
+            let mut request = request(LineMode::Multi { max_lines: 8 });
+            request.stream = true;
+            let error = backend
+                .complete_streaming(&request, &CancelToken::new(), &mut |_| true)
+                .unwrap_err();
+            assert!(matches!(error, AssistError::Decode(_)), "{error:?}");
+        }
     }
 
     fn mid_word(prompt: &str) -> CompletionRequest {

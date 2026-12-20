@@ -33,7 +33,7 @@ pub use cancel::CancelToken;
 pub use chunks::{ChunkRing, ExtraChunk};
 pub use config::AssistConfig;
 pub use context::{ContextLimits, CursorContext, LineMode, cache_key, cursor_context};
-pub use engine::{Assist, AssistStatus, RequestOutcome, SkipReason, Snapshot};
+pub use engine::{Assist, AssistStatus, FixOutcome, RequestOutcome, SkipReason, Snapshot};
 pub use error::AssistError;
 pub use exclude::ExcludeList;
 pub use fim::FimTemplate;
@@ -41,7 +41,8 @@ pub use fix::{Fix, FixKind, FixPlan, FixTarget, MAX_FIX_LINES, plan_fix};
 pub use http::Endpoint;
 pub use models::{DEFAULT_MODEL, MODELS, ModelSpec, ModelTier};
 pub use postprocess::{
-    clean_completion, finish_completion, fit_to_spaces, without_unfinished_line,
+    clean_completion, finish_completion, finish_partial_completion, fit_to_spaces,
+    without_unfinished_line,
 };
 pub use server::{ManagedServer, ModelSource, ServerLaunch, ServerState};
 pub use suggestion::{Suggestion, SuggestionCache, TypeThrough};

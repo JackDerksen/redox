@@ -43,6 +43,7 @@ impl EditorState {
 
     fn has_transient_animation(&self, now: Instant) -> bool {
         self.one_shot_highlight.is_some()
+            || self.assist_fading()
             || self.save_confirmation.is_some()
             || self.pane_focus_transition.is_some()
             || self

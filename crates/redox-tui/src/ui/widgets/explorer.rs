@@ -1,4 +1,4 @@
-use crate::ui::overlays::{LineDecorations, YankHighlight};
+use crate::ui::overlays::{LineDecorations, TextSweep};
 use crate::ui::render::LineViewport;
 use crate::ui::text_style::TextStyle;
 use crate::view::gutter::draw_line_numbers;
@@ -244,7 +244,7 @@ pub(crate) fn draw_explorer_popup_view(
                         search_style: style.search_match,
                         current_style: style.search_current,
                         error_style: style.error_range,
-                        yank_highlight: YankHighlight::new(
+                        text_sweep: TextSweep::yank(
                             &cells,
                             highlight.progress(),
                             style.editor_text.colors(),

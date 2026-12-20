@@ -425,10 +425,17 @@ fn gallery() {
     // Language server popups, drawn over the editor.
     let mut state = editor(&root);
     let mut window = render(&mut state, &style, 120, 30);
-    let mouse = draw_completion_popup(&completion(), &style, &mut window, 17, 12, 29).unwrap();
+    let rows = crate::ui::widgets::completion::CompletionRows::new(
+        120,
+        29,
+        12,
+        completion().entries.len(),
+        None,
+    );
+    let mouse = draw_completion_popup(&completion(), &style, &mut window, 17, 0, rows).unwrap();
     scene("Completion", window, mouse.unwrap().frames);
     let mut window = render(&mut state, &icons, 120, 30);
-    let mouse = draw_completion_popup(&completion(), &icons, &mut window, 17, 12, 29).unwrap();
+    let mouse = draw_completion_popup(&completion(), &icons, &mut window, 17, 0, rows).unwrap();
     scene("Completion (icons)", window, mouse.unwrap().frames);
 
     let blocks = [

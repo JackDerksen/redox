@@ -104,6 +104,11 @@ pub(crate) enum Reply {
     Fail(&'static str),
     /// Block until cancelled.
     Hang,
+    /// An answer arriving in these pieces, when the request asks for a
+    /// stream. It ends early once the listener has heard enough.
+    Stream(&'static [&'static str]),
+    /// These pieces of an answer, then a wait until cancelled.
+    StreamThenHang(&'static [&'static str]),
 }
 
 impl ScriptedBackend {
@@ -124,6 +129,15 @@ impl CompletionBackend for ScriptedBackend {
         &mut self,
         request: &CompletionRequest,
         cancel: &CancelToken,
+    ) -> Result<Completion, AssistError> {
+        self.complete_streaming(request, cancel, &mut |_| true)
+    }
+
+    fn complete_streaming(
+        &mut self,
+        request: &CompletionRequest,
+        cancel: &CancelToken,
+        progress: &mut dyn FnMut(&str) -> bool,
     ) -> Result<Completion, AssistError> {
         self.seen.lock().unwrap().push(request.clone());
         let reply = self.replies.lock().unwrap().pop_front();
@@ -147,6 +161,41 @@ impl CompletionBackend for ScriptedBackend {
                     thread::sleep(Duration::from_millis(2));
                 }
                 Err(AssistError::Cancelled)
+            }
+            Some(Reply::StreamThenHang(pieces)) => {
+                let mut text = String::new();
+                for piece in pieces {
+                    text.push_str(piece);
+                    if !progress(&text) {
+                        return Ok(Completion {
+                            text,
+                            cut_short: true,
+                            timings: None,
+                        });
+                    }
+                }
+                while !cancel.is_cancelled() {
+                    thread::sleep(Duration::from_millis(2));
+                }
+                Err(AssistError::Cancelled)
+            }
+            Some(Reply::Stream(pieces)) => {
+                let mut text = String::new();
+                for piece in pieces {
+                    text.push_str(piece);
+                    if request.stream && !progress(&text) {
+                        return Ok(Completion {
+                            text,
+                            cut_short: true,
+                            timings: None,
+                        });
+                    }
+                }
+                Ok(Completion {
+                    text,
+                    cut_short: false,
+                    timings: None,
+                })
             }
             None => Ok(Completion {
                 text: String::new(),

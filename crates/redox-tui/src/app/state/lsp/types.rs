@@ -96,7 +96,8 @@ pub struct CompletionEntry {
 }
 
 #[derive(Debug, Clone)]
-pub struct CompletionPreview {
+pub struct CompletionPreview<'a> {
+    pub(crate) suggestion: Option<&'a redox_assist::Suggestion>,
     pub text: String,
     pub suffix: String,
 }

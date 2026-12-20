@@ -30,7 +30,7 @@ use std::ops::Range;
 
 use redox_core::TextBuffer;
 
-use crate::context::{ContextLimits, CursorContext, LineMode};
+use crate::context::{ContextLimits, CursorContext, LineMode, clipped_line, full_line};
 
 /// The most lines one fix rewrites.
 pub const MAX_FIX_LINES: usize = 8;
@@ -43,6 +43,10 @@ const ECHO_LINES: usize = 3;
 
 /// The most words a typo fix may change.
 const MAX_TYPOS: usize = 2;
+
+/// Bound the vocabulary scan on the editor thread. In larger buffers skip
+/// typo guesses rather than treating an unseen identifier as misspelt.
+const MAX_VOCABULARY_BYTES: usize = 512 * 1024;
 
 /// Line widths a file may keep to, narrowest first.
 const STANDARD_WIDTHS: [usize; 4] = [80, 88, 100, 120];
@@ -165,7 +169,7 @@ pub struct FixPlan {
     /// The lines as they were when asked.
     pub old: Vec<String>,
     /// The rest of the file, where a misspelt word would not appear.
-    nearby: String,
+    nearby: Option<String>,
     diagnostic: bool,
     /// The width a long line is broken at, and the indent its parts take.
     wrap: Option<(usize, String)>,
@@ -234,7 +238,7 @@ impl FixPlan {
         let mut text = base;
         let mut typos = confirmed;
         if let Some((salvaged, found)) =
-            new.and_then(|new| salvage(&text, &new.join("\n"), &self.nearby))
+            new.and_then(|new| salvage(&text, &new.join("\n"), self.nearby.as_deref()))
         {
             text = salvaged;
             typos += found;
@@ -274,16 +278,11 @@ pub fn plan_fix(
     if lines.is_empty() || lines.len() > MAX_FIX_LINES {
         return None;
     }
-    let line = |index: usize| {
-        let text = buffer.line_string(index);
-        let text = text.trim_end_matches(['\r', '\n']);
-        let end = text
-            .char_indices()
-            .nth(limits.max_line_chars)
-            .map_or(text.len(), |(index, _)| index);
-        text[..end].to_string()
-    };
-    let old: Vec<String> = lines.clone().map(line).collect();
+    let old: Vec<String> = lines
+        .clone()
+        .map(|index| full_line(buffer, index, limits.max_line_chars))
+        .collect::<Option<_>>()?;
+    let line = |index| clipped_line(buffer, index, limits.max_line_chars).to_string();
     let indent: String = old[0]
         .chars()
         .take_while(|c| matches!(c, ' ' | '\t'))
@@ -349,16 +348,17 @@ pub fn plan_fix(
         },
         loose_spaces: String::new(),
     };
-    // The whole file, but for the lines themselves.
-    let nearby = (0..line_count)
-        .filter(|index| !lines.contains(index))
-        .map(|index| buffer.line_string(index))
-        .collect::<String>();
-    let candidates = if target.diagnostic.is_none() {
-        typo_candidates(&old.join("\n"), &nearby)
-    } else {
-        Vec::new()
-    };
+    // Keep line breaks between identifiers. Diagnostics need no vocabulary.
+    let nearby =
+        (target.diagnostic.is_none() && buffer.len_bytes() <= MAX_VOCABULARY_BYTES).then(|| {
+            let mut text = buffer.slice_chars(0, buffer.line_to_char(lines.start));
+            let after = buffer.line_full_end_char(lines.end - 1);
+            text.extend(buffer.slice_chars_ref(after, buffer.len_chars()).chunks());
+            text
+        });
+    let candidates = nearby
+        .as_deref()
+        .map_or_else(Vec::new, |text| typo_candidates(&old.join("\n"), text));
     let blind = (!candidates.is_empty()).then(|| CursorContext {
         input_prefix: blind_prefix,
         ..context.clone()
@@ -535,7 +535,7 @@ fn wrap_line(line: &str, width: usize, inner_indent: &str) -> Option<Vec<String>
 /// `nearby`, and the spacing between tokens that sit side by side in both.
 /// Returns the result and how many words it changed, or `None` if the two
 /// have nothing to align.
-fn salvage(old: &str, new: &str, nearby: &str) -> Option<(String, usize)> {
+fn salvage(old: &str, new: &str, nearby: Option<&str>) -> Option<(String, usize)> {
     let (old_spans, new_spans) = (spans(old), spans(new));
     let (n, m) = (old_spans.len(), new_spans.len());
     if n == 0 || m == 0 || n.saturating_mul(m) > MAX_ALIGN_CELLS {
@@ -546,10 +546,12 @@ fn salvage(old: &str, new: &str, nearby: &str) -> Option<(String, usize)> {
     let same = |i: usize, j: usize| old_token(i) == new_token(j);
     let similar = |i: usize, j: usize| {
         let (was, now) = (old_token(i), new_token(j));
-        was != now
+        nearby.is_some()
+            && was != now
             && is_word(was)
             && is_word(now)
             && was.chars().count() >= 3
+            && was.chars().count().abs_diff(now.chars().count()) <= 2
             && typo_distance(was, now) <= 2
     };
     // cost[i][j]: the fewest edits aligning old[i..] with new[j..].
@@ -594,7 +596,10 @@ fn salvage(old: &str, new: &str, nearby: &str) -> Option<(String, usize)> {
             pair[i].is_some_and(|j| {
                 let left = i == 0 || (j > 0 && pair[i - 1] == Some(j - 1));
                 let right = i + 1 == n || pair[i + 1] == Some(j + 1);
-                !same(i, j) && left && right && !contains_word(nearby, old_token(i))
+                !same(i, j)
+                    && left
+                    && right
+                    && nearby.is_some_and(|text| !contains_word(text, old_token(i)))
             })
         })
         .collect();
@@ -811,6 +816,10 @@ fn typo_distance(a: &str, b: &str) -> usize {
 /// taken from `old`, along a longest common subsequence.
 fn char_changes(old: &[char], new: &[char]) -> (Vec<bool>, Vec<bool>) {
     let (n, m) = (old.len(), new.len());
+    // Highlight the full replacement if a fine-grained diff is too costly.
+    if n.saturating_mul(m) > MAX_ALIGN_CELLS {
+        return (vec![true; n], vec![true; m]);
+    }
     let mut lengths = vec![0u32; (n + 1) * (m + 1)];
     let at = |i: usize, j: usize| i * (m + 1) + j;
     for i in (0..n).rev() {
@@ -868,7 +877,7 @@ mod tests {
     }
 
     fn salvaged(old: &str, new: &str, nearby: &str) -> Option<(String, usize)> {
-        salvage(old, new, nearby).filter(|(text, _)| text != old)
+        salvage(old, new, Some(nearby)).filter(|(text, _)| text != old)
     }
 
     #[test]
@@ -1037,6 +1046,43 @@ mod tests {
     }
 
     #[test]
+    fn a_fix_cannot_replace_a_line_it_only_saw_in_part() {
+        let limits = ContextLimits {
+            max_line_chars: 4,
+            ..ContextLimits::default()
+        };
+        let buffer = TextBuffer::from_text("éabc\r\nlonger\n");
+        for diagnostic in [None, Some("typo".into())] {
+            let mut target = FixTarget {
+                lines: 0..1,
+                diagnostic,
+            };
+            let (context, plan) = plan_fix(&buffer, "a.rs", &target, &limits).unwrap();
+            assert_eq!(plan.old, ["éabc"]);
+            assert!(context.input_suffix.starts_with("\nlong\n"));
+            target.lines = 0..2;
+            assert!(plan_fix(&buffer, "a.rs", &target, &limits).is_none());
+        }
+    }
+
+    #[test]
+    fn large_files_allow_spacing_but_skip_unverified_typos() {
+        let text = format!("retrun f(a,b);\n{}", "x".repeat(MAX_VOCABULARY_BYTES));
+        let (ctx, plan) = planned(&text, "a.rs", 0, None);
+        assert!(plan.nearby.is_none());
+        let fix = plan
+            .finish(Some("return f(a, b);"), None, &ctx, 0, 0)
+            .unwrap();
+        assert_eq!(fix.new, ["retrun f(a, b);"]);
+    }
+
+    #[test]
+    fn line_boundaries_do_not_merge_words_in_the_typo_check() {
+        let (_, plan) = planned("state\nother\nshow(satte);", "a.rs", 2, None);
+        assert!(plan.confirmation().is_some());
+    }
+
+    #[test]
     fn the_request_shows_the_old_line_or_the_diagnostic_above_the_gap() {
         let text = "fn main() {\n    let x = 1;\n    retrun x;\n}\n";
         let (context, plan) = planned(text, "src/main.rs", 2, None);
@@ -1050,7 +1096,7 @@ mod tests {
         assert_eq!(context.mode, LineMode::Multi { max_lines: 3 });
         assert_eq!(plan.old, ["    retrun x;"]);
         assert!(
-            !plan.nearby.contains("retrun"),
+            !plan.nearby.as_ref().unwrap().contains("retrun"),
             "the old line is not nearby code"
         );
 
@@ -1199,6 +1245,14 @@ mod tests {
         let fix = plan.finish(Some(answer), None, &context, 1, 1).unwrap();
         assert_eq!(fix.new[0], "    let summary = format_summary_line(");
         assert_eq!(fix.label(), "fix typo, wrap line");
+    }
+
+    #[test]
+    fn a_large_rewrite_highlights_the_whole_change() {
+        let text = vec!['x'; 1025];
+        let (removed, added) = char_changes(&text, &vec!['y'; 1025]);
+        assert_eq!(removed, vec![true; 1025]);
+        assert_eq!(added, removed);
     }
 
     #[test]

@@ -226,6 +226,7 @@ impl EditorState {
             {
                 InputAction::InsertChar('\t')
             }
+            InputAction::AssistRequest | InputAction::AssistDismiss => InputAction::None,
             InputAction::AssistAcceptWord | InputAction::AssistAcceptLine
                 if was_insert && !self.has_assist_suggestion() =>
             {

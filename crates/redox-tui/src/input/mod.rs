@@ -72,6 +72,8 @@ pub enum InputAction {
     /// Tab: jump to the next snippet field, accept an inline suggestion, or
     /// insert a tab.
     SnippetNext,
+    AssistRequest,
+    AssistDismiss,
     AssistAcceptWord,
     AssistAcceptLine,
     /// Tab in normal mode: apply the fix on screen.
@@ -3121,6 +3123,8 @@ fn configured_action(name: &str) -> anyhow::Result<(InputAction, &'static str)> 
         "completion_previous" => InputAction::CompletionMovePrev,
         "completion_accept" => InputAction::CompletionAccept,
         "completion_cancel" => InputAction::CompletionCancel,
+        "suggestion_request" => InputAction::AssistRequest,
+        "suggestion_dismiss" => InputAction::AssistDismiss,
         "suggestion_accept" => InputAction::SnippetNext,
         "suggestion_accept_word" => InputAction::AssistAcceptWord,
         "suggestion_accept_line" => InputAction::AssistAcceptLine,
@@ -3214,6 +3218,8 @@ fn input_action_description(action: &InputAction) -> &'static str {
         InputAction::CompletionAccept => "Accept completion",
         InputAction::CompletionCancel => "Cancel completion",
         InputAction::SnippetNext => "Next snippet field or accept suggestion",
+        InputAction::AssistRequest => "Request inline suggestion",
+        InputAction::AssistDismiss => "Dismiss inline suggestion",
         InputAction::AssistAcceptWord => "Accept suggestion word",
         InputAction::AssistAcceptLine => "Accept suggestion line",
         InputAction::AssistApplyFix => "Apply suggested fix",
@@ -3428,6 +3434,8 @@ fn map_key_with_state(
                 KeyKind::Tab if ctrl_only(mods) => InputAction::TriggerSymbolInfo,
                 KeyKind::Tab if unmodified(mods) => InputAction::SnippetNext,
                 // As in copilot.vim; Ctrl+arrows switch spaces on macOS.
+                KeyKind::Char('\\') if alt_only(mods) => InputAction::AssistRequest,
+                KeyKind::Left if alt_only(mods) => InputAction::AssistDismiss,
                 KeyKind::Right if alt_only(mods) => InputAction::AssistAcceptWord,
                 KeyKind::Right if ctrl_alt_only(mods) => InputAction::AssistAcceptLine,
 
@@ -4775,6 +4783,16 @@ mod tests {
                 EditorMode::Insert,
                 key_event(KeyKind::Tab, KeyModifiers::none()),
                 InputAction::SnippetNext,
+            ),
+            (
+                EditorMode::Insert,
+                key_event(KeyKind::Char('\\'), KeyModifiers::alt()),
+                InputAction::AssistRequest,
+            ),
+            (
+                EditorMode::Insert,
+                key_event(KeyKind::Left, KeyModifiers::alt()),
+                InputAction::AssistDismiss,
             ),
             (
                 EditorMode::Insert,

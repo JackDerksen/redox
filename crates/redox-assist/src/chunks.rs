@@ -12,6 +12,8 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use redox_core::TextBuffer;
 use serde::Serialize;
 
+use crate::context::{ContextLimits, clipped_line};
+
 /// A piece of another file. Serializes as llama-server's `input_extra` item.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ExtraChunk {
@@ -58,17 +60,21 @@ impl ChunkRing {
     /// ring changed.
     pub fn observe(&mut self, filename: &str, buffer: &TextBuffer, line: usize) -> bool {
         let line_count = buffer.len_lines();
-        if line_count == 0 {
+        if self.capacity == 0 || line_count == 0 {
             return false;
         }
         let start = line
             .min(line_count - 1)
             .saturating_sub(self.chunk_lines / 2);
-        let end = (start + self.chunk_lines).min(line_count);
-        let text = (start..end)
-            .map(|index| buffer.line_string(index))
-            .collect::<Vec<_>>()
-            .join("\n");
+        let end = start.saturating_add(self.chunk_lines).min(line_count);
+        let limit = ContextLimits::default().max_line_chars;
+        let mut text = String::new();
+        for index in start..end {
+            if index > start {
+                text.push('\n');
+            }
+            text.extend(clipped_line(buffer, index, limit).chunks());
+        }
         self.push(ExtraChunk {
             filename: filename.to_string(),
             text,
@@ -203,6 +209,23 @@ mod tests {
         let mut ring = ChunkRing::new(4, 4);
         ring.observe("a.rs", &buffer, 0);
         assert_eq!(ring.chunks()[0].text, "line 0\nline 1\nline 2\nline 3");
+    }
+
+    #[test]
+    fn observed_context_clips_long_lines_before_copying() {
+        let mut ring = ChunkRing::new(1, 4);
+        let buffer = TextBuffer::from_text(&format!("one\ntwo\n{}", "é".repeat(10000)));
+        assert!(ring.observe("a.rs", &buffer, 1));
+        assert_eq!(
+            ring.chunks()[0]
+                .text
+                .lines()
+                .last()
+                .unwrap()
+                .chars()
+                .count(),
+            1024
+        );
     }
 
     #[test]

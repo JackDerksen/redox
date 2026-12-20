@@ -506,8 +506,6 @@ pub fn build_editor_status_bar(state: &EditorState, style: &UiStyle) -> EditorSt
             None
         };
     let lsp_icon_width = u16::from(lsp_icon.is_some());
-    // One icon whose colour tells the state: dim while the model loads, the
-    // error colour if the server failed. Without icons, the glyph changes too.
     let assist_glyph = (!minimal)
         .then(|| state.assist_indicator())
         .flatten()
@@ -519,6 +517,12 @@ pub fn build_editor_status_bar(state: &EditorState, style: &UiStyle) -> EditorSt
                     dim_foreground_color(icon.fg, style.status_line.bar.bg, 0.5),
                 ),
                 AssistIndicator::Ready => ("✦", icon.fg),
+                AssistIndicator::Generating(frame) => {
+                    return (
+                        format!(" {frame}"),
+                        icon.with_colors(style.theme.light_blue, icon.bg),
+                    );
+                }
                 AssistIndicator::Failed => ("✕", style.toast.error.fg),
             };
             let glyph = if style.icons_enabled {

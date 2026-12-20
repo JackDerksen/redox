@@ -148,7 +148,7 @@ impl Suggestion {
     /// Consumes `open` if it is the suggestion's next character, when the
     /// editor typed it with its closing bracket `close` after the cursor.
     /// That bracket then stands for the one in the suggestion that closes
-    /// `open`, which must be on the same line.
+    /// `open`, even when it closes on a later line.
     pub fn type_pair(&mut self, open: char, close: char) -> TypeThrough {
         if !self.text.starts_with(open) || self.replaced > 0 || self.next_types_over() {
             return TypeThrough::Diverged;
@@ -190,19 +190,11 @@ impl Suggestion {
     }
 }
 
-/// Where the first line of `text` closes a bracket opened before it.
+/// Where `text` closes a bracket opened before it.
 fn closing_bracket(text: &str) -> Option<usize> {
-    let mut depth = 0usize;
-    for (index, c) in text.char_indices() {
-        match c {
-            '\n' => return None,
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' if depth == 0 => return Some(index),
-            ')' | ']' | '}' => depth -= 1,
-            _ => {}
-        }
-    }
-    None
+    crate::postprocess::unopened_closers(text)
+        .into_iter()
+        .next()
 }
 
 fn is_word_char(c: char) -> bool {
@@ -325,8 +317,23 @@ mod tests {
         assert_eq!(s.type_through(')', true), TypeThrough::Matched);
         assert_eq!(s.consumed(), 1);
 
-        // A pair the suggestion closes on a later line, or never, drops it.
-        let mut s = Suggestion::new(1, 1, Pos::new(0, 0), "{\n}".to_string());
+        // A literal ')' does not close the pair the editor inserted.
+        let mut s = suggestion(r#"(")", arg);"#);
+        assert_eq!(s.type_pair('(', ')'), TypeThrough::Matched);
+        assert_eq!(s.take_word(), r#"")","#);
+        assert_eq!(s.consumed(), 1);
+        assert_eq!(s.take_word(), " arg");
+        assert!(s.next_types_over());
+
+        // Accepting just the body leaves the editor's closer in place.
+        let mut s = suggestion("{\n    work();\n}");
+        assert_eq!(s.type_pair('{', '}'), TypeThrough::Matched);
+        assert_eq!(s.take_line(), "\n    work();");
+        assert_eq!(s.consumed(), 1);
+        assert_eq!(s.take_line(), "\n}");
+        assert_eq!(s.consumed(), 0);
+
+        let mut s = suggestion("{\n    work();");
         assert_eq!(s.type_pair('{', '}'), TypeThrough::Diverged);
         let mut s = Suggestion::new(1, 1, Pos::new(0, 0), "(a]".to_string());
         assert_eq!(s.type_pair('(', ')'), TypeThrough::Diverged);

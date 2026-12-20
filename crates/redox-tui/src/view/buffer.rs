@@ -11,7 +11,7 @@ use crate::app::state::{HighlightKind, OneShotHighlight};
 use crate::app::{EditorState, FramePerfSample};
 use crate::ui::helpers::RowGapWindow;
 use crate::ui::overlays::{
-    HighlightFade, LineDecorations, YankHighlight, active_delimiter_highlights,
+    HighlightFade, LineDecorations, TextSweep, active_delimiter_highlights,
     active_scope_indent_guides, draw_delimiter_highlights, draw_indent_guides,
 };
 use crate::ui::render::LineViewport;
@@ -808,7 +808,7 @@ pub(crate) fn draw_snapshot_lines(
             search_style: style.search_match,
             current_style: style.search_current,
             error_style: style.error_range,
-            yank_highlight: None,
+            text_sweep: None,
             jump_highlight: None,
             delimiter_blink: None,
             undo_redo_highlight: None,
@@ -817,6 +817,7 @@ pub(crate) fn draw_snapshot_lines(
             add_one_shot_decorations(
                 &mut decorations,
                 highlight,
+                line_idx,
                 selected_cells.as_deref(),
                 style,
                 default_colors,
@@ -853,8 +854,9 @@ pub(crate) fn draw_snapshot_lines(
             && let Some(selected_cells) = selected_cells.as_deref()
         {
             let selection_layer = (selected_cells, selection_bg, None);
-            let selection_on_top =
-                decorations.jump_highlight.is_none() && decorations.undo_redo_highlight.is_none();
+            let selection_on_top = decorations.jump_highlight.is_none()
+                && decorations.undo_redo_highlight.is_none()
+                && !matches!(one_shot, Some(highlight) if highlight.kind == HighlightKind::Completion);
             let layers = active_search_layer
                 .into_iter()
                 .chain(selection_on_top.then_some(selection_layer))
@@ -1004,6 +1006,7 @@ pub(crate) fn transient_selection_cells(
 pub(crate) fn add_one_shot_decorations<'a>(
     decorations: &mut LineDecorations<'a>,
     highlight: OneShotHighlight,
+    line_idx: usize,
     selected_cells: Option<&'a [bool]>,
     style: &UiStyle,
     default_colors: TextStyle,
@@ -1011,9 +1014,18 @@ pub(crate) fn add_one_shot_decorations<'a>(
     let fade = HighlightFade::new(highlight.progress(), style.editor_text.fg);
     match highlight.kind {
         HighlightKind::Yank => {
-            decorations.yank_highlight = selected_cells.and_then(|cells| {
-                YankHighlight::new(cells, highlight.progress(), default_colors.colors())
+            decorations.text_sweep = selected_cells.and_then(|cells| {
+                TextSweep::yank(cells, highlight.progress(), default_colors.colors())
             });
+        }
+        HighlightKind::Completion => {
+            let (first, last) = highlight.selection.line_range();
+            let stagger = (last - first).min(5) as f32 * 0.08;
+            let row = line_idx.saturating_sub(first) as f32 / (last - first).max(1) as f32;
+            let progress =
+                ((highlight.progress() - row * stagger) / (1.0 - stagger)).clamp(0.0, 1.0);
+            decorations.text_sweep =
+                selected_cells.and_then(|cells| TextSweep::completion(cells, progress, style));
         }
         HighlightKind::Jump => decorations.jump_highlight = selected_cells.map(|_| fade),
         HighlightKind::Delimiter => {

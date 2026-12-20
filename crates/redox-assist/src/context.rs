@@ -2,14 +2,15 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use redox_core::{Pos, TextBuffer};
+use redox_core::{Pos, TextBuffer, TextSlice};
 
 /// How much of the current file to send.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContextLimits {
     pub prefix_lines: usize,
     pub suffix_lines: usize,
-    /// The most lines one suggestion may span.
+    /// How many lines a suggestion runs to before it stops at the next line
+    /// that leaves no bracket open (see [`LineMode::Multi`]).
     pub max_lines: usize,
     /// Longer lines are clipped in the context. A cursor line this long (say,
     /// minified code) gets no suggestion at all.
@@ -27,12 +28,19 @@ impl Default for ContextLimits {
     }
 }
 
+/// How many times its usual length a suggestion may run to finish a block
+/// it opened: in lines, and in the tokens and time it may take.
+pub const BLOCK_ALLOWANCE: u32 = 4;
+
 /// How far a suggestion may run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LineMode {
     /// Finish the cursor line only. Used whenever code follows the cursor.
     Single,
-    /// Up to `max_lines` lines, stopping where the block ends.
+    /// Several lines, stopping where the cursor's block ends. A block the
+    /// cursor line opens is written to its end; otherwise the suggestion
+    /// runs to `max_lines`, then on to the first line that leaves no bracket
+    /// open. Either way it stops at [`LineMode::block_lines`].
     Multi { max_lines: usize },
 }
 
@@ -41,6 +49,14 @@ impl LineMode {
         match self {
             Self::Single => 1,
             Self::Multi { max_lines } => max_lines.max(1),
+        }
+    }
+
+    /// The most lines a suggestion may span while finishing a block.
+    pub fn block_lines(self) -> usize {
+        match self {
+            Self::Single => 1,
+            Self::Multi { .. } => self.max_lines().saturating_mul(BLOCK_ALLOWANCE as usize),
         }
     }
 }
@@ -54,7 +70,8 @@ pub struct CursorContext {
     pub prompt: String,
     /// The cursor line after the cursor.
     pub line_suffix: String,
-    /// `line_suffix`, then the lines after the cursor line.
+    /// `line_suffix`, then the lines after the cursor line. A `line_suffix`
+    /// of only closing brackets is left out (see [`only_closers`]).
     pub input_suffix: String,
     /// The first few lines after the cursor line, to catch a suggestion that
     /// just repeats them.
@@ -72,7 +89,8 @@ const ECHO_LINES: usize = 3;
 
 /// Whether `rest`, the code after the cursor on its line, is only closing
 /// brackets, as auto-pairing leaves after `(`. A suggestion may type over
-/// them, so it may also run to several lines.
+/// them, so it may also run to several lines, and the model writes its own
+/// instead of seeing them.
 pub fn only_closers(rest: &str) -> bool {
     let rest = rest.trim_end();
     !rest.is_empty() && rest.chars().all(|c| matches!(c, ')' | ']' | '}'))
@@ -91,13 +109,9 @@ pub fn cursor_context(
     if cursor.line >= line_count {
         return None;
     }
-    let line = buffer.line_string(cursor.line);
-    let line = line.trim_end_matches(['\r', '\n']);
+    let line = full_line(buffer, cursor.line, limits.max_line_chars)?;
     let line_chars = line.chars().count();
-    if line_chars > limits.max_line_chars {
-        return None;
-    }
-    let (prompt, line_suffix) = line.split_at(byte_index(line, cursor.col.min(line_chars)));
+    let (prompt, line_suffix) = line.split_at(byte_index(&line, cursor.col.min(line_chars)));
     if !suffix_allows_suggestion(line_suffix) {
         return None;
     }
@@ -110,15 +124,20 @@ pub fn cursor_context(
 
     let mut input_prefix = String::new();
     for index in cursor.line.saturating_sub(limits.prefix_lines)..cursor.line {
-        push_clipped(
-            &mut input_prefix,
-            &buffer.line_string(index),
-            limits.max_line_chars,
-        );
+        input_prefix.extend(clipped_line(buffer, index, limits.max_line_chars).chunks());
         input_prefix.push('\n');
     }
 
-    let mut input_suffix = line_suffix.to_string();
+    // A suggestion types over closing brackets that are all the cursor line
+    // has left, as auto-pairing leaves them, so the model writes its own.
+    // Shown them, it ends its answer wherever they would close something:
+    // after `func (` it writes a whole function, then stops at `return
+    // out.String(` and leaves the `)` to close that call and the `}` out.
+    let mut input_suffix = if only_closers(line_suffix) {
+        String::new()
+    } else {
+        line_suffix.to_string()
+    };
     let mut next_lines = Vec::new();
     let end = cursor
         .line
@@ -126,11 +145,11 @@ pub fn cursor_context(
         .saturating_add(limits.suffix_lines)
         .min(line_count);
     for index in cursor.line + 1..end {
-        let text = buffer.line_string(index);
+        let text = clipped_line(buffer, index, limits.max_line_chars);
         input_suffix.push('\n');
-        push_clipped(&mut input_suffix, &text, limits.max_line_chars);
+        input_suffix.extend(text.chunks());
         if next_lines.len() < ECHO_LINES {
-            next_lines.push(text.trim_end_matches(['\r', '\n']).to_string());
+            next_lines.push(text.to_string());
         }
     }
     input_suffix.push('\n');
@@ -167,6 +186,9 @@ pub fn cache_key(path: &str, context: &CursorContext) -> u64 {
     tail(&context.input_prefix, PREFIX_BYTES).hash(&mut hasher);
     context.prompt.hash(&mut hasher);
     context.loose_spaces.hash(&mut hasher);
+    // input_suffix omits auto-paired closers, but cleanup and placement
+    // both depend on exactly which ones are in the buffer.
+    context.line_suffix.hash(&mut hasher);
     head(&context.input_suffix, SUFFIX_BYTES).hash(&mut hasher);
     context.mode.max_lines().hash(&mut hasher);
     hasher.finish()
@@ -190,9 +212,20 @@ fn byte_index(text: &str, char_index: usize) -> usize {
         .map_or(text.len(), |(index, _)| index)
 }
 
-fn push_clipped(out: &mut String, line: &str, max_chars: usize) {
-    let line = line.trim_end_matches(['\r', '\n']);
-    out.push_str(&line[..byte_index(line, max_chars)]);
+/// Read only the requested prefix, even for a very long minified line.
+pub(crate) fn clipped_line(buffer: &TextBuffer, index: usize, limit: usize) -> TextSlice<'_> {
+    let range = buffer.line_char_range(index);
+    let mut end = range.end.min(range.start.saturating_add(limit));
+    if end == range.end && end > range.start && buffer.char(end - 1) == Some('\r') {
+        end -= 1;
+    }
+    buffer.slice_chars_ref(range.start, end)
+}
+
+/// An edit target must fit in full. Never replace a line from a clipped copy.
+pub(crate) fn full_line(buffer: &TextBuffer, index: usize, limit: usize) -> Option<String> {
+    let line = clipped_line(buffer, index, limit.saturating_add(1));
+    (line.len_chars() <= limit).then(|| line.to_string())
 }
 
 fn tail(text: &str, max_bytes: usize) -> &str {
@@ -249,10 +282,12 @@ mod tests {
         let context = cursor_context(&text, Pos::new(0, 5), &limits(6)).unwrap();
         assert_eq!(context.mode, LineMode::Multi { max_lines: 6 });
 
-        // Auto-paired brackets may be typed over, so they leave room too.
-        let text = buffer("call()\n");
+        // Auto-paired brackets may be typed over, so they leave room too,
+        // and the model writes its own instead of seeing them.
+        let text = buffer("call()\nnext");
         let context = cursor_context(&text, Pos::new(0, 5), &limits(6)).unwrap();
         assert_eq!(context.line_suffix, ")");
+        assert_eq!(context.input_suffix, "\nnext\n");
         assert_eq!(context.mode, LineMode::Multi { max_lines: 6 });
 
         let text = buffer("call();\n");
@@ -338,6 +373,19 @@ mod tests {
         };
         let context = cursor_context(&long, Pos::new(1, 1), &clipped).unwrap();
         assert_eq!(context.input_prefix, format!("{}\n", "a".repeat(10)));
+    }
+
+    #[test]
+    fn echo_checks_and_prompt_share_the_clipped_suffix() {
+        let text = buffer(&format!("a\r\n{}\r\n", "é".repeat(10000)));
+        let limits = ContextLimits {
+            max_line_chars: 3,
+            ..limits(8)
+        };
+        let context = cursor_context(&text, Pos::new(0, 1), &limits).unwrap();
+        assert_eq!(context.prompt, "a");
+        assert_eq!(context.input_suffix, "\nééé\n\n");
+        assert_eq!(context.next_lines, ["ééé", ""]);
     }
 
     #[test]

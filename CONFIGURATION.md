@@ -190,8 +190,10 @@ Set these options under `[animations]`; all are optional. See
 | `save_fade_ms` | `150` | Final portion of the checkmark's lifetime; capped at `save_confirmation_ms`. |
 | `toast_fade_ms` | `150` | Final portion of a timed notification's five-second lifetime; capped at that lifetime. Sticky messages and active recording or loading indicators stay solid. |
 | `focus_fade_ms` | `150` | Shared by pane and terminal focus, pane closing, and popup background dimming. |
+| `assist_fade_ms` | `150` | Fade the accent on each new inline suggestion line. Set to `0` to skip the fade. |
+| `assist_accept_ms` | `200` | Sweep syntax colours across accepted text. Set to `0` to skip the sweep. |
 | `dashboard_logo_ms` | `500` | Entrance for both dashboard sizes. The About logo stays static. |
-| `spinner_frame_ms` | `100` | Interval between loading-spinner frames. |
+| `spinner_frame_ms` | `100` | Frame interval for loading and suggestion spinners. |
 | `rain_fps` | `60` | Rain speed, from `1` to `60` frames per second; `0` disables `:rain`. |
 
 The previous names `yank_ripple_ms`, `jump_pulse_ms`, and `undo_redo_ms` remain
@@ -353,8 +355,9 @@ saved.
 Redox can suggest code as ghost text while you type in insert mode, using a code
 model on your own machine. `Tab` accepts the suggestion. The model runs in a
 [llama.cpp](https://github.com/ggml-org/llama.cpp) `llama-server` process, which
-Redox starts and stops for you. Code is sent only to that local server, never
-to the internet. Suggestions are off by default.
+Redox starts and stops for you. Suggestions are off by default. With the
+default managed server, your code stays on your machine. If you configure
+your own endpoint, Redox sends code to that endpoint over plain HTTP.
 
 Install llama.cpp so `llama-server` is on `PATH` (`brew install llama.cpp` on
 macOS and Linux), then turn suggestions on:
@@ -369,8 +372,9 @@ The first start downloads the model into the Hugging Face cache
 (`~/.cache/huggingface/hub` by default), and later starts load it from there.
 While suggestions are on, the status bar shows an icon: dim until the model is
 ready, and in the error colour if the server failed. With `icons_enabled =
-false` it shows `✧`, `✦` and `✕` instead. `:assist status` shows the reason for
-a failure and where the server's log is.
+false` it shows `✧`, `✦` and `✕` instead. When it turns red, the reason shows
+once in the status line; `:assist status` shows it again, with where the
+server's log is.
 
 | `model` | Download | Notes |
 | --- | --- | --- |
@@ -402,12 +406,13 @@ server_args = []                     # Extra llama-server arguments, e.g. ["-ngl
 # ctx_size = 16384                   # Context window; defaults to the model's
 endpoint = "http://127.0.0.1:8012"   # Used when managed = false
 api = "infill"                       # "infill", "completion", or "openai"
+automatic = true                     # Set false to request inline suggestions manually
 debounce_ms = 100                    # Pause in typing before asking
-multiline = true                     # Suggest several lines at once on an empty line
-max_lines = 8                        # Most lines one suggestion may span
+multiline = true                     # Allow several lines at the end of a line
+max_lines = 8                        # Lines before a suggestion stops; finishing a block may take more
 fixes = true                         # Offer fixes for the edited line and diagnostics in normal mode
-n_predict = 128                      # Most tokens per suggestion
-max_predict_ms = 1000                # Time limit once the first line is done
+n_predict = 128                      # Tokens per suggestion; up to 4x to finish a block
+max_predict_ms = 1000                # Time limit once the first line is done; likewise
 request_timeout_ms = 30000
 prefix_lines = 256                   # Lines before the cursor sent as context
 suffix_lines = 64                    # Lines after the cursor sent as context
@@ -418,42 +423,65 @@ idle_shutdown_secs = 0               # Stop the server after this long idle; 0 k
 exclude = [".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "id_rsa*", "id_ed25519*", ".netrc", ".npmrc", "**/secrets/**"]
 ```
 
+In insert mode, press `Alt+\` to request a suggestion immediately. Press
+`Alt+Left` to dismiss it without leaving insert mode, even while it is still
+arriving. It stays dismissed until you type, move the cursor or request it
+again. The completion popup and snippet fields keep their usual controls.
+
+Set `automatic = false` to ask only with `Alt+\`. This also skips warm-ups,
+predictions for the selected completion and requests for the next suggestion.
+Set `fixes = false` as well to make normal-mode fixes manual with `:assist fix`.
+
 Suggestions appear where the rest of the line is empty or starts with a space,
 a closing bracket, a quote or punctuation, so inside the parentheses of
 `fn new() -> Self {` works, but not right in front of a word or an opening
-bracket. Typing the characters a suggestion predicted keeps it on screen; typing
-anything else asks again once you pause. When typing a bracket auto-closes it,
-the suggestion's own closing bracket takes the place of the one inserted, so
-`func (` keeps its suggestion and accepting never leaves a stray `)`.
+bracket. If you keep typing while the model is working, Redox checks the
+answer against what you typed and shows only the remaining text. In automatic
+mode a mismatch triggers a fresh request after the usual pause.
+If Redox automatically inserts a closing bracket, a matching suggestion can
+reuse it, even on a later line. For example, put the cursor between the
+braces of `fn run() {}` and accept a suggested body. Redox moves the closing
+brace to the end of the body. If you accept one line at a time, the brace
+stays in the buffer until you accept its replacement.
 
 When two or more spaces come before the cursor, the model chooses the spacing
 itself. If it wants fewer, the spaces it drops show as red dots, and accepting
 deletes them along with inserting the suggestion; one undo brings them back.
 
-While the completion popup is open, `Tab` and `Enter` belong to it, so the
-suggestion looks past the completion selected instead: the popup's preview
-carries on with what the model would write after it, and changes as you move
-through the list. Accepting the completion shows that suggestion at once. Only
-its first line shows while the popup is open, with a count of the rest.
+In automatic mode, the completion popup previews what the model would write
+after the selected completion. The preview changes as you move through the
+list. Redox places the menu above the cursor when it fits there. Otherwise,
+the preview and the menu share the available rows. Accepting a menu item
+keeps the rest of the prediction available as an inline suggestion.
 Completions that start a snippet, such as functions with parameters, get no
 suggestion until the snippet ends, because `Tab` moves between its fields.
 Close the popup with `ctrl+e` to see the suggestion for the code as it is.
 
-With `multiline` on, a suggestion may span up to `max_lines` lines where nothing
-follows the cursor on its line, such as on a new line inside a function. The
-extra lines show as ghost text in rows of their own under the cursor, and the
-code below moves down to make room, as it will once you accept. Lines that do
-not fit in the window are counted at the end of the last one that does. `Tab`
-inserts the whole suggestion; `ctrl+alt+right` inserts it a line at a time.
+With `multiline` on, a suggestion may span several lines where nothing follows
+the cursor on its line, such as on a new line inside a function. The extra
+lines show as ghost text in rows of their own under the cursor, and the code
+below moves down to make room, as it will once you accept. Lines that do not
+fit in the active pane are counted on the last visible row. `Tab` inserts
+the whole suggestion, including any hidden lines. Use `ctrl+alt+right` to
+insert one line at a time.
 Where text follows the cursor, a suggestion stays on the cursor line, unless
 that text is only closing brackets and the suggestion closes them itself.
 
-Longer suggestions take longer to arrive: the default model writes a little
-over 100 tokens a second on an M4 Pro, and nothing shows until the answer is
-complete. `max_predict_ms` and `n_predict` cap that wait. A suggestion that reaches
-either limit ends at its last whole line. Set `multiline = false` to keep every
-suggestion on the cursor line, or use `:assist multiline` to switch for the
-current session.
+When the cursor line opens a block, such as a function or an `if`, Redox
+tries to suggest the whole block through its closing bracket. Other suggestions
+run to about `max_lines` lines, then on to the next line that leaves no bracket
+open. Finishing a block may take up to
+four times `max_lines`, `n_predict` and `max_predict_ms`. A suggestion that
+still runs out of room gets the closing brackets it is missing, each on its own
+line at the indent of the line that opened it.
+
+Redox displays complete lines as they arrive. It may hold back repeated lines,
+empty blocks or code inside an auto-pair until the matching bracket arrives.
+The default model writes a little over 100 tokens a second on an M4 Pro.
+`max_predict_ms` and `n_predict` cap how long the
+model keeps writing, and it stops as soon as the suggestion is complete. Set
+`multiline = false` to keep every suggestion on the cursor line, or use
+`:assist multiline` to switch for the current session.
 
 ### Fixes
 
@@ -463,7 +491,10 @@ cursor line, or the edited line nearest it. Jumping to a diagnostic with
 what the diagnostic says. `:assist fix` looks at the cursor line at any time,
 and works with `fixes` off.
 
-A fix only ever corrects:
+Redox skips fixes for lines longer than 1,024 characters. Before applying
+a fix it verifies that the full original line still matches the preview.
+In files over 512 KiB, Redox skips typo checks to avoid scanning the entire
+file on the editor thread. Spacing, wrapping and diagnostic fixes still work.
 
 - Spacing between tokens, never inside strings, and never in a way that joins
   two words or two operators.
@@ -483,7 +514,7 @@ under the old ones in grey with what they add in green, followed by a note
 such as `⇥ fix typo`. `Tab` applies the fix as one change that one undo
 reverts. Moving off the lines, editing, or leaving normal mode drops it.
 
-While a suggestion shows, Redox asks for the one after it, so after `Tab` the
+In automatic mode Redox asks ahead for the next suggestion, so after `Tab` the
 next suggestion usually appears at once. When the cursor rests outside insert
 mode in a file it hasn't sent lately, Redox sends the code there for the server
 to cache, so the first suggestion after you start typing comes faster.
@@ -504,7 +535,12 @@ does not offer, set `managed = false` and point `endpoint` at it. Redox accepts
 only `http://` endpoints. `api = "infill"` uses llama-server's `/infill`, which
 formats the prompt with the model's own tokens. `"completion"` sends a prompt
 Redox formats to `/completion`, and `"openai"` sends it to an OpenAI-compatible
-`/v1/completions`, with `model` as the model name.
+`/v1/completions`, with `model` as the model name. Multi-line requests use
+server-sent events on all three APIs. Servers that ignore `stream` and send
+a single JSON response also work. The OpenAI-compatible route keeps
+`n_predict` as its token cap and uses `request_timeout_ms` for the timeout.
+The extended token and generation time budgets apply only to the two native
+llama-server routes.
 
 Redox starts its server with a random API key, so web pages open in your browser
 cannot reach it through localhost. It sends no key to a server you run
@@ -936,7 +972,7 @@ with its own which-key description.
 | Editing and clipboard | `delete_char`, `toggle_comments`, `yank`, `delete`, `paste`, `paste_before`, `yank_system`, `paste_system` |
 | Splits | `split_horizontal`, `split_vertical`, `close_split`, `focus_left`, `focus_down`, `focus_up`, `focus_right` |
 | Completion | `completion_next`, `completion_previous`, `completion_accept`, `completion_cancel` |
-| Inline suggestions | `suggestion_accept` (`Tab`: next snippet field, the suggestion, or a tab), `suggestion_accept_word`, `suggestion_accept_line`, `suggestion_apply_fix` (`Tab` in normal mode) |
+| Inline suggestions | `suggestion_request`, `suggestion_dismiss`, `suggestion_accept` (`Tab`: next snippet field, the suggestion, or a tab), `suggestion_accept_word`, `suggestion_accept_line`, `suggestion_apply_fix` (`Tab` in normal mode) |
 | Finder | `finder_next`, `finder_previous`, `finder_open`, `finder_cancel` |
 | Surfaces | `surface_open`, `surface_parent` |
 | Pinboard | `pin_next`, `pin_previous`, `pin_open`, `pin_assign`, `pin_delete` |

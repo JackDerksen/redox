@@ -92,17 +92,17 @@ fn answer(assist: &mut Assist, snapshot: &Snapshot) -> (Option<Suggestion>, Dura
         RequestOutcome::Skipped(reason) => panic!("request skipped: {reason:?}"),
     }
     let deadline = started + Duration::from_secs(120);
+    // The first preview can arrive before the cache and timings are ready.
+    let mut latest = None;
     while assist.is_busy() {
-        if let Some(suggestion) = assist.poll() {
-            return (Some(suggestion), started.elapsed());
-        }
+        latest = assist.poll().or(latest);
         assert!(Instant::now() < deadline, "no answer");
         thread::sleep(Duration::from_millis(1));
     }
     if let AssistStatus::Failed(message) = assist.status() {
         panic!("request failed: {message}");
     }
-    (None, started.elapsed())
+    (latest, started.elapsed())
 }
 
 fn report(
@@ -156,7 +156,11 @@ fn suggests_code_and_reports_latency() {
     );
 
     // The same spot again comes from Redox's own cache.
-    let (_, elapsed) = answer(&mut assist, &warm);
-    eprintln!("repeat: {elapsed:?} (cache)");
-    assert!(elapsed < Duration::from_millis(5));
+    let started = Instant::now();
+    let cached = assist.request(&warm);
+    eprintln!("repeat: {:?} (cache)", started.elapsed());
+    assert_eq!(
+        cached,
+        RequestOutcome::Cached(suggestion.expect("warm suggestion"))
+    );
 }

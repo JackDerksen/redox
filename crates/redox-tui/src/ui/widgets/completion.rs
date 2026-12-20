@@ -8,6 +8,7 @@ use minui::widgets::WindowView;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::app::{CompletionEntry, CompletionPopup};
+use crate::ui::UiStyle;
 use crate::ui::icons::completion_kind_icon;
 use crate::ui::style::SyntaxRole;
 use crate::ui::widgets::popup::{
@@ -15,7 +16,6 @@ use crate::ui::widgets::popup::{
     clip_text_to_cells, draw_list_row_background, draw_popup_frame_at, draw_popup_scrollbar,
     popup_window_view,
 };
-use crate::ui::{STATUS_BAR_HEIGHT_CELLS, UiStyle};
 
 const COMPLETION_VISIBLE_ROWS: usize = 8;
 const COMPLETION_MIN_WIDTH: u16 = 28;
@@ -25,52 +25,61 @@ const COMPLETION_TRAILING_PADDING: usize = 1;
 const COMPLETION_KIND_GAP: usize = 2;
 const COMPLETION_MIN_KEYWORD_WIDTH: usize = 8;
 
+/// Vertical layout in pane-local rows. The preview and menu never overlap.
+#[derive(Clone, Copy)]
+pub(crate) struct CompletionRows {
+    pub preview: usize,
+    menu: Option<(u16, usize)>,
+}
+
+impl CompletionRows {
+    pub(crate) fn new(
+        width: u16,
+        height: u16,
+        cursor: u16,
+        entries: usize,
+        requested: Option<usize>,
+    ) -> Self {
+        let below = height.saturating_sub(cursor.saturating_add(1)) as usize;
+        let mut rows = Self {
+            preview: requested.unwrap_or_default().min(below),
+            menu: None,
+        };
+        if width < COMPLETION_MIN_WIDTH || cursor >= height || entries == 0 {
+            return rows;
+        }
+        let wanted = entries.min(COMPLETION_VISIBLE_ROWS);
+        let above_capacity = (cursor as usize).saturating_sub(2).min(wanted);
+        let below_capacity = below.saturating_sub(2).min(wanted);
+        // Pick the side before the first streamed line arrives.
+        if above_capacity > below_capacity || (requested.is_some() && above_capacity == wanted) {
+            rows.menu = Some((cursor - above_capacity as u16 - 2, above_capacity));
+        } else if below_capacity > 0 {
+            // Keep at least three choices when possible. The remaining entries scroll.
+            let reserved = below_capacity.min(3);
+            rows.preview = rows.preview.min(below - reserved - 2);
+            let capacity = below_capacity.min(below - rows.preview - 2);
+            rows.menu = Some((cursor + 1 + rows.preview as u16, capacity));
+        }
+        rows
+    }
+}
+
 pub(crate) fn draw_completion_popup(
     popup: &CompletionPopup,
     style: &UiStyle,
     window: &mut dyn Window,
     anchor_x: u16,
-    anchor_y: u16,
-    text_bottom_y: u16,
+    pane_top: u16,
+    rows: CompletionRows,
 ) -> minui::Result<Option<PopupMouseLayout>> {
-    if popup.entries.is_empty() {
+    let Some((local_y, capacity)) = rows.menu else {
         return Ok(None);
-    }
-
-    let (term_w, term_h) = window.get_size();
-    let text_bottom_y = text_bottom_y.min(term_h.saturating_sub(STATUS_BAR_HEIGHT_CELLS));
-    if term_w < COMPLETION_MIN_WIDTH || text_bottom_y < 3 {
-        return Ok(None);
-    }
-
-    let visible_rows = popup.entries.len().min(COMPLETION_VISIBLE_ROWS);
+    };
+    let y = pane_top.saturating_add(local_y);
+    let (term_w, _) = window.get_size();
     let layout = completion_layout(popup, term_w, style.icons_enabled);
     let width = layout.width;
-    let below_rows = text_bottom_y.saturating_sub(anchor_y.saturating_add(1)) as usize;
-    let above_rows = anchor_y as usize;
-    let frame_extra_rows = 2;
-    let below_capacity = below_rows
-        .saturating_sub(frame_extra_rows)
-        .min(visible_rows);
-    let above_capacity = above_rows
-        .saturating_sub(frame_extra_rows)
-        .min(visible_rows);
-    let draw_below = below_capacity >= above_capacity || above_capacity == 0;
-    let capacity = if draw_below {
-        below_capacity
-    } else {
-        above_capacity
-    };
-    if capacity == 0 {
-        return Ok(None);
-    }
-
-    let frame_h = capacity.saturating_add(frame_extra_rows) as u16;
-    let y = if draw_below {
-        anchor_y.saturating_add(1)
-    } else {
-        anchor_y.saturating_sub(frame_h)
-    };
     let x = anchor_x.min(term_w.saturating_sub(width));
 
     let frame = draw_popup_frame_at(
@@ -78,7 +87,7 @@ pub(crate) fn draw_completion_popup(
         x,
         y,
         width.saturating_sub(2),
-        frame_h.saturating_sub(2),
+        capacity as u16,
         "",
         PopupChrome::finder(style),
     )?;
