@@ -1,6 +1,7 @@
 //! One editor-owned terminal, kept alive while its bottom panel is hidden.
 
 use std::io::{self, Read, Write};
+use std::num::NonZeroU16;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::time::Duration;
@@ -115,8 +116,8 @@ impl TerminalPanel {
                 .unwrap_or_else(|| "/bin/sh".into());
             self.session = Some(TerminalSession::spawn(
                 terminal_command(Path::new(&program), directory),
-                self.width.max(1),
-                (self.window_height / 3).max(1),
+                self.width,
+                self.window_height / 3,
             )?);
         }
         self.visible = !self.visible;
@@ -228,12 +229,11 @@ impl TerminalPanel {
         self.width = width;
         self.window_height = height;
         self.minimum_editor_height = minimum_editor_height;
-        let rows = self.height(height);
-        if rows > 0
-            && width > 0
+        if let Some(rows) = NonZeroU16::new(self.height(height))
+            && let Some(columns) = NonZeroU16::new(width)
             && let Some(session) = &mut self.session
         {
-            session.resize(width, rows)?;
+            session.resize(columns, rows)?;
         }
         Ok(())
     }
@@ -443,6 +443,8 @@ struct TerminalSession {
 
 impl TerminalSession {
     fn spawn(command: CommandBuilder, columns: u16, rows: u16) -> anyhow::Result<Self> {
+        let columns = NonZeroU16::new(columns).unwrap_or(NonZeroU16::MIN);
+        let rows = NonZeroU16::new(rows).unwrap_or(NonZeroU16::MIN);
         let pair = portable_pty::native_pty_system()
             .openpty(pty_size(columns, rows))
             .context("could not open pseudo-terminal")?;
@@ -581,12 +583,12 @@ impl TerminalSession {
         changed
     }
 
-    fn resize(&mut self, columns: u16, rows: u16) -> anyhow::Result<()> {
+    fn resize(&mut self, columns: NonZeroU16, rows: NonZeroU16) -> anyhow::Result<()> {
         if self.parser.screen().size() != (rows, columns) {
             if !self.exited {
                 self.master.resize(pty_size(columns, rows))?;
             }
-            self.parser.screen_mut().set_size(rows, columns);
+            self.parser.set_size(rows, columns);
         }
         Ok(())
     }
@@ -612,10 +614,10 @@ impl Drop for TerminalSession {
     }
 }
 
-fn pty_size(columns: u16, rows: u16) -> PtySize {
+fn pty_size(columns: NonZeroU16, rows: NonZeroU16) -> PtySize {
     PtySize {
-        rows,
-        cols: columns,
+        rows: rows.get(),
+        cols: columns.get(),
         pixel_width: 0,
         pixel_height: 0,
     }
@@ -879,7 +881,12 @@ alias redox_config_check="printf '__%s__\\n' CONFIG"
             encode_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE), true),
             "\x1bOA"
         );
-        let mut parser = vt100::Parser::new_with_callbacks(8, 80, 0, TerminalReplies::default());
+        let mut parser = vt100::Parser::new_with_callbacks(
+            NonZeroU16::new(8).unwrap(),
+            NonZeroU16::new(80).unwrap(),
+            0,
+            TerminalReplies::default(),
+        );
         parser.process(b"\x1b[?2004h\x1b[2;3H\x1b[6n");
         assert_eq!(parser.callbacks().bytes, b"\x1b[2;3R");
         assert_eq!(
@@ -984,7 +991,8 @@ alias redox_config_check="printf '__%s__\\n' CONFIG"
             assert_eq!(panel.session.as_ref().unwrap().child.process_id(), process);
             panel.layout(0, 90, 30, 4).unwrap();
             let session = panel.session.as_mut().unwrap();
-            assert_eq!(session.parser.screen().size(), (10, 90));
+            let (rows, columns) = session.parser.screen().size();
+            assert_eq!((rows.get(), columns.get()), (10, 90));
             session
                 .send(
                     b"printf '__%s__\\n' \"${PWD##*/}\"; stty size; printf '__%s__\\n' RESIZED\r"

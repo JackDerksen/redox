@@ -1,6 +1,6 @@
 [package]
 name = "redox-core"
-version = "0.10.0"
+version = "0.11.0"
 edition = "2024"
 description = "Core text editing primitives for the redox-editor project"
 license = "MIT"
@@ -12,6 +12,6 @@ categories = ["text-editors", "data-structures"]
 [dependencies]
 anyhow = { workspace = true }
 ropey = "1.6.1"
-serde = { version = "1.0.229", features = ["derive"] }
-similar = { version = "3.2.0", default-features = false, features = ["text"] }
-tempfile = "3.27.0"
+serde = { workspace = true }
+similar = { version = "3.3.0", default-features = false, features = ["text"] }
+tempfile = { workspace = true }

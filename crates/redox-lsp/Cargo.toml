@@ -1,6 +1,6 @@
 [package]
 name = "redox-lsp"
-version = "0.3.2"
+version = "0.3.3"
 edition = "2024"
 description = "LSP transport, protocol parsing, providers, and linters for Redox"
 license = "MIT"
@@ -10,10 +10,10 @@ keywords = ["editor", "lsp", "json-rpc", "language-server"]
 categories = ["development-tools", "text-editors"]
 
 [dependencies]
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.151"
-thiserror = "2.0.20"
-url = "2.5.8"
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+url = "2.5.9"
 
 [dev-dependencies]
-tempfile = "3.27.0"
+tempfile = { workspace = true }

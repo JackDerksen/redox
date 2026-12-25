@@ -9,14 +9,15 @@ similar needs to Redox, but I wouldn't advertise it as a general-purpose LSP
 framework quite yet. Future work will be done to make it more flexible, but
 I feel like it's important to clarify that first.
 
-The main limitations in v0.1.0 are essentially:
+## Limitations
+
 - Custom providers still receive the closed Redox `Language` enum. A provider
-  for Zig, C#, Kotlin, or a private language cannot properly participate in
+  for C#, Kotlin, or a private language cannot properly participate in
   that interface.
 - The response parsers are deliberately lossy. Definitions retain only the first
   target, unknown completion kinds become "item", disabled actions disappear,
   resource operations are rejected, diagnostic metadata is dropped, and hover
-  whitespace is normalized. Those are reasonable Redox adapters, but your
+  whitespace is normalised. Those are reasonable Redox adapters, but your
   editor may need the original protocol information.
 - `Client` is tied directly to spawning one stdio child process. It discards
   stderr and kills the process on drop instead of performing the LSP
