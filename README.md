@@ -3,7 +3,7 @@
 </h1>
 
 <p align="center">
-    <img width="2419" height="1520" alt="Redox Dashboard" src="assets/dashboard.png" />
+    <img width="3583" height="1975" alt="Redox Dashboard" src="assets/dashboard.png" />
 </p>
 
 ---
@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-    <img width="2419" height="1520" alt="Redox Demo" src="assets/redox-demo.png" />
+    <img width="3583" height="1975" alt="Redox Demo" src="assets/redox-demo.png" />
 </p>
 
 ## Why Redox?
