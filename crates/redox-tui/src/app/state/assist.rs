@@ -1473,7 +1473,10 @@ impl EditorState {
             .then(|| engine.model().map(|spec| spec.id))
             .flatten();
         let mut lines = vec![(
-            format!("Models; {} switches", status_key(":assist model <id>")),
+            format!(
+                "Models (experimental) · {}",
+                status_key(":assist model <id>")
+            ),
             StatusMessageStyle::Normal,
         )];
         if active.is_none() {
@@ -1531,7 +1534,7 @@ impl EditorState {
         };
         self.set_status_lines(vec![
             (
-                format!("Inline suggestions: {name}, {state}"),
+                format!("Inline suggestions (experimental) · {name}, {state}"),
                 StatusMessageStyle::Normal,
             ),
             (
@@ -1582,7 +1585,10 @@ impl EditorState {
             format!("one line; {} allows more", status_key(":assist multiline"))
         };
         let mut lines = vec![
-            (format!("Inline suggestions: {state}"), style),
+            (
+                format!("Inline suggestions (experimental) · {state}"),
+                style,
+            ),
             (format!("Model: {model}"), StatusMessageStyle::Normal),
             (format!("Length: {length}"), StatusMessageStyle::Normal),
         ];
@@ -3244,6 +3250,8 @@ mod tests {
     fn assist_commands_reach_their_subcommands() {
         let model = FakeModel::new(&[]);
         let mut state = editor(BLOCK, &model);
+        run_command(&mut state, "assist status");
+        assert!(status_text(&state).contains("Inline suggestions (experimental)"));
         run_command(&mut state, "assist multiline");
         assert!(!state.assist.engine.as_ref().unwrap().is_multiline());
         run_command(&mut state, "assist multiline on");

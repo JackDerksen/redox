@@ -120,7 +120,7 @@ line.
 | `:undo-tree` | Open and focus the undo tree panel, focus it when it is open, or close it when it has focus. |
 | `:lsp list` | Open the language tools marketplace. |
 | `:lsp status` | Show the active buffer's detected language tools. |
-| `:assist` / `:assist status` | Show whether inline suggestions are on, the model, and how long the last suggestion took. |
+| `:assist` / `:assist status` | Show the status, model, and latency of experimental inline suggestions. |
 | `:assist on` / `:assist off` / `:assist toggle` | Turn inline suggestions on or off for this session, starting or stopping the model server. |
 | `:assist restart` | Restart the model server, for example after it exits. |
 | `:assist model` / `:assist model <id>` | List the models with their sizes and whether each is downloaded, or switch to one for this session. |
@@ -455,11 +455,13 @@ Other language tool commands:
 
 ### Inline suggestions
 
-Redox can suggest the rest of a line, or the next few lines, as grey ghost text,
-using a small code model on your own machine. Suggestions are off by
-default: install llama.cpp (`brew install llama.cpp`), set `[assist] enabled =
-true` in your config, and run `:config reload`. The first start downloads the
-model. See [inline suggestions](CONFIGURATION.md#inline-suggestions) for models,
+**Experimental and off by default.** Redox uses a local model to preview
+code as grey ghost text. Review suggestions and fixes before accepting them.
+
+To try it, install llama.cpp (`brew install llama.cpp`) and run `:assist on`.
+The first start downloads the model. Use `:assist off` to stop it.
+Set `enabled = true` under `[assist]` to enable it on startup.
+See [inline suggestions](CONFIGURATION.md#inline-suggestions) for models,
 memory needs, and options.
 
 | Keys | Behaviour |

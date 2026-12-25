@@ -1,5 +1,7 @@
 # redox-assist
 
+**Experimental.** Inline suggestions and fixes are off by default in Redox.
+
 `redox-assist` produces Copilot-style inline suggestions for Redox from a code
 model running on your own machine. It has no terminal or UI code; `redox-tui`
 decides when to ask for a suggestion and how to draw it.

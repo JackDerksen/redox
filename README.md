@@ -28,7 +28,7 @@ needs.
 - Vim-style editing with visual modes, text objects, macros, and an undo tree.
 - Tree-sitter syntax highlighting, smart indentation, and scope guides.
 - Language server completions, diagnostics, formatting, and quick fixes.
-- Optional inline code suggestions from a local model, accepted with `Tab`.
+- **Experimental** [inline code suggestions](CONFIGURATION.md#inline-suggestions) from a local model. Off by default. Press `Tab` to accept.
 - A fuzzy file finder, editable file explorer, and pinned files.
 - Splits, an integrated terminal, and a dashboard for restoring sessions.
 - Built-in defaults with configurable themes, keybindings, and zen mode.
@@ -122,7 +122,7 @@ Redox is a Cargo workspace built with MinUI. The root package provides the
 | --- | --- |
 | [redox-core](crates/redox-core/README.md) | UI-independent text buffers, motions, fuzzy matching, and sessions. |
 | [redox-lsp](crates/redox-lsp/README.md) | Language-server transport, protocol handling, providers, and linters. |
-| [redox-assist](crates/redox-assist/README.md) | Inline suggestions from a local model: the llama-server process, context, and requests. |
+| [redox-assist](crates/redox-assist/README.md) | Experimental inline suggestions, including model management and context selection. |
 | [redox-tui](crates/redox-tui/README.md) | Input, editor state, rendering, syntax highlighting, and terminal interaction. |
 
 ## Roadmap

@@ -42,8 +42,9 @@ rain_fps = 60 # 0 disables :rain; otherwise 1..60 frames per second
 enabled = false
 max_events = 5000 # Events per session; older closed sessions are pruned to this total budget
 
-# Inline code suggestions from a local model. Needs llama.cpp's llama-server on PATH
-# (brew install llama.cpp); the first start downloads the model. Tab accepts.
+# Experimental inline suggestions and fixes. Off by default.
+# Requires llama-server on PATH (brew install llama.cpp).
+# The first start downloads the model. Review each suggestion before pressing Tab.
 [assist]
 enabled = false
 automatic = true # Set false to ask with Alt+\ only. Alt+Left dismisses a suggestion.

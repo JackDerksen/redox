@@ -352,12 +352,15 @@ saved.
 
 ## Inline suggestions
 
+**Experimental and off by default.** Review generated code and fixes before
+accepting them. Use `:assist on` or `:assist off` to try it for one session.
+
 Redox can suggest code as ghost text while you type in insert mode, using a code
 model on your own machine. `Tab` accepts the suggestion. The model runs in a
 [llama.cpp](https://github.com/ggml-org/llama.cpp) `llama-server` process, which
-Redox starts and stops for you. Suggestions are off by default. With the
-default managed server, your code stays on your machine. If you configure
-your own endpoint, Redox sends code to that endpoint over plain HTTP.
+Redox starts and stops for you. With the default managed server, your code
+stays on your machine. If you configure your own endpoint, Redox sends code
+to that endpoint over plain HTTP.
 
 Install llama.cpp so `llama-server` is on `PATH` (`brew install llama.cpp` on
 macOS and Linux), then turn suggestions on:
